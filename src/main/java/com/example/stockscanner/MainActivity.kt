@@ -2,6 +2,7 @@ package com.example.stockscanner
 
 import android.content.Context
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -94,9 +95,15 @@ class MainActivity : ComponentActivity() {
                         events += ScanEvent(kind = ScanEventKind.ERROR, title = "Błąd zapisu", detail = err)
                     }
                     appendEvents(events)
-                    reviewMsg = res.rawMessage +
-                        if (res.unmatchedSymbols.isNotEmpty()) " Brak w bazie: ${res.unmatchedSymbols.joinToString()}" else ""
+                    val msg = buildString {
+                        if (res.savedCount > 0) append("Wysłano do bazy: ${res.savedCount}")
+                        else append("Nic nie zapisano")
+                        if (res.unmatchedSymbols.isNotEmpty()) append(" · brak w bazie: ${res.unmatchedSymbols.joinToString()}")
+                        if (res.errorMessages.isNotEmpty()) append(" · błędy: ${res.errorMessages.joinToString()}")
+                    }
+                    reviewMsg = msg
                     reviewIsErr = res.savedCount == 0 && (res.errorMessages.isNotEmpty() || res.unmatchedSymbols.isNotEmpty())
+                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
                 }
 
                 fun deletePositionById(id: String) {
@@ -141,11 +148,19 @@ class MainActivity : ComponentActivity() {
 
                 fun sendPositionsNow(openReviewAfter: Boolean) {
                     if (authState?.authenticated != true) {
+                        hubMsg = "Zaloguj się PIN-em, aby wysłać pozycje do bazy."
+                        hubIsErr = true
+                        Toast.makeText(this@MainActivity, "Zaloguj się PIN-em, aby wysłać pozycje.", Toast.LENGTH_LONG).show()
                         tab = 0
                         return
                     }
                     if (authState?.activeProfile?.eduAck == false) {
+                        Toast.makeText(this@MainActivity, "Zaakceptuj zastrzeżenie edukacyjne i wyślij.", Toast.LENGTH_LONG).show()
                         tab = 2
+                        return
+                    }
+                    if (positions.isEmpty()) {
+                        Toast.makeText(this@MainActivity, "Lista jest pusta.", Toast.LENGTH_SHORT).show()
                         return
                     }
                     if (openReviewAfter) tab = 2
@@ -154,8 +169,10 @@ class MainActivity : ComponentActivity() {
                         apiClient.savePositionsBatch(positions, selectedBroker)
                             .onSuccess { res -> handleBatchResult(res) }
                             .onFailure {
-                                reviewMsg = it.message ?: "Błąd zapisu"
+                                val errTxt = "Błąd wysyłania: ${it.message ?: "brak połączenia"}"
+                                reviewMsg = errTxt
                                 reviewIsErr = true
+                                Toast.makeText(this@MainActivity, errTxt, Toast.LENGTH_LONG).show()
                                 appendEvents(listOf(ScanEvent(kind = ScanEventKind.ERROR, title = "Błąd zapisu", detail = it.message ?: "")))
                             }
                         isBusy = false

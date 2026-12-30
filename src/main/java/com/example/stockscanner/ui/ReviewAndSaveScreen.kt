@@ -77,6 +77,7 @@ fun ReviewAndSaveScreen(
     var showRawOcr by remember { mutableStateOf(false) }
     var showEduDialog by remember { mutableStateOf(false) }
     var showLog by remember { mutableStateOf(true) }
+    var resetEpoch by remember { mutableStateOf(0) }
 
     val symbolCounts = remember(positions) {
         positions.groupingBy { it.symbol.trim().uppercase() }.eachCount()
@@ -138,7 +139,13 @@ fun ReviewAndSaveScreen(
 
         if (positions.any { it.shares > 0.0 }) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = onConvertAllToTickersOnly, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                TextButton(
+                    onClick = {
+                        onConvertAllToTickersOnly()
+                        resetEpoch++
+                    },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
                     Text("Wyślij tylko nazwy (wyzeruj liczby)", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
@@ -194,22 +201,6 @@ fun ReviewAndSaveScreen(
                         Text("Zaloguj", maxLines = 1)
                     }
                 }
-            }
-        }
-
-        if (!resultBanner.isNullOrBlank()) {
-            Surface(
-                color = if (isError) SmtRed.copy(alpha = 0.1f) else SmtGreenBg,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = resultBanner,
-                    color = if (isError) SmtRed else SmtGreen,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(10.dp),
-                )
             }
         }
 
@@ -287,6 +278,7 @@ fun ReviewAndSaveScreen(
                 val symCount = symbolCounts[pos.symbol.trim().uppercase()] ?: 1
                 EditablePositionCard(
                     pos = pos,
+                    resetEpoch = resetEpoch,
                     isDuplicateTicker = symCount > 1,
                     onUpdate = onUpdate,
                     onDelete = { onDelete(pos.id) },
@@ -314,6 +306,23 @@ fun ReviewAndSaveScreen(
                         }
                     }
                 }
+            }
+        }
+
+        if (!resultBanner.isNullOrBlank()) {
+            Surface(
+                color = if (isError) SmtRed.copy(alpha = 0.14f) else SmtGreenBg,
+                border = BorderStroke(1.dp, if (isError) SmtRed.copy(alpha = 0.5f) else SmtGreen.copy(alpha = 0.5f)),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = resultBanner,
+                    color = if (isError) SmtRed else SmtGreen,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
             }
         }
 
@@ -350,7 +359,11 @@ fun ReviewAndSaveScreen(
                 Icon(Icons.Rounded.CloudUpload, contentDescription = null)
                 Spacer(Modifier.padding(horizontal = 3.dp))
                 Text(
-                    text = if (isAuthenticated) "Wyślij do bazy (${positions.size})" else "Zaloguj i wyślij",
+                    text = when {
+                        isBusy -> "Wysyłanie..."
+                        isAuthenticated -> "Wyślij do bazy (${positions.size})"
+                        else -> "Zaloguj i wyślij"
+                    },
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                 )
@@ -362,14 +375,16 @@ fun ReviewAndSaveScreen(
 @Composable
 private fun EditablePositionCard(
     pos: ScannedPosition,
+    resetEpoch: Int,
     isDuplicateTicker: Boolean,
     onUpdate: (ScannedPosition) -> Unit,
     onDelete: () -> Unit,
 ) {
-    var sharesText by remember(pos.id, pos.shares) { mutableStateOf(if (pos.shares > 0.0) OcrTextUtils.formatExactDecimal(pos.shares) else "") }
-    var avgText by remember(pos.id, pos.avgCost) { mutableStateOf(if (pos.avgCost > 0.0) OcrTextUtils.formatExactDecimal(pos.avgCost) else "") }
-    var mvText by remember(pos.id, pos.marketValue) { mutableStateOf(if (pos.marketValue > 0.0) OcrTextUtils.formatExactDecimal(pos.marketValue) else "") }
-    var npText by remember(pos.id, pos.netProfit) { mutableStateOf(pos.netProfit?.let { OcrTextUtils.formatExactDecimal(it) } ?: "") }
+    // Key ONLY by (pos.id, resetEpoch) so typing decimals like "33,73" or "33.05" never resets or strips characters!
+    var sharesText by remember(pos.id, resetEpoch) { mutableStateOf(if (pos.shares > 0.0) OcrTextUtils.formatExactDecimal(pos.shares) else "") }
+    var avgText by remember(pos.id, resetEpoch) { mutableStateOf(if (pos.avgCost > 0.0) OcrTextUtils.formatExactDecimal(pos.avgCost) else "") }
+    var mvText by remember(pos.id, resetEpoch) { mutableStateOf(if (pos.marketValue > 0.0) OcrTextUtils.formatExactDecimal(pos.marketValue) else "") }
+    var npText by remember(pos.id, resetEpoch) { mutableStateOf(pos.netProfit?.let { OcrTextUtils.formatExactDecimal(it) } ?: "") }
     var showCalc by remember(pos.id) { mutableStateOf(pos.marketValue > 0.0) }
     val needsFill = pos.shares <= 0.0
 
@@ -418,7 +433,7 @@ private fun EditablePositionCard(
                     value = sharesText,
                     onValueChange = { raw ->
                         sharesText = raw
-                        val parsed = OcrTextUtils.parseShareNumber(raw)
+                        val parsed = if (raw.isBlank()) 0.0 else OcrTextUtils.parseShareNumber(raw)
                         if (parsed != null && parsed >= 0.0) onUpdate(pos.copy(shares = parsed))
                     },
                     label = { Text("Ilość akcji") },
