@@ -50,12 +50,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.stockscanner.parser.BrokerRegistry
+import com.example.stockscanner.parser.ScanEvent
+import com.example.stockscanner.parser.ScanEventKind
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
@@ -65,7 +68,7 @@ import java.util.concurrent.Executors
 fun CameraScannerScreen(
     selectedBroker: String,
     scannedCount: Int,
-    lastFeedback: String?,
+    lastBatchEvents: List<ScanEvent>,
     onBrokerSelected: (String) -> Unit,
     onCaptureLines: (List<String>, String) -> Unit,
     onOpenReview: () -> Unit,
@@ -163,6 +166,8 @@ fun CameraScannerScreen(
                     text = "Wskazówka: ${BrokerRegistry.byCode(selectedBroker).shortHint}",
                     fontSize = 11.sp,
                     color = SmtMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -185,7 +190,7 @@ fun CameraScannerScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 24.dp, vertical = 32.dp)
+                        .padding(horizontal = 24.dp, vertical = 30.dp)
                         .border(BorderStroke(2.dp, Color(0xCCFCF7EC)), RoundedCornerShape(18.dp)),
                 )
 
@@ -193,11 +198,11 @@ fun CameraScannerScreen(
                 Surface(
                     color = Color(0xCC1E1914),
                     shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 14.dp),
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
                 ) {
                     Text(
                         text = if (liveLineCount > 0) "OCR na żywo: $liveLineCount linii" +
-                            (suggestedBroker?.let { " · Wykryto: $it" } ?: "")
+                            (suggestedBroker?.let { " · Sugestia: $it" } ?: "")
                         else "Wyceluj w ekran portfela na drugim telefonie",
                         color = Color(0xFFFCF7EC),
                         fontSize = 12.sp,
@@ -249,20 +254,60 @@ fun CameraScannerScreen(
             }
         }
 
-        // Bottom Controls
+        // Bottom Feedback Card + Controls
         Surface(color = SmtSoft) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (!lastFeedback.isNullOrBlank()) {
-                    Text(
-                        text = lastFeedback,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = SmtGreen,
-                    )
+                if (lastBatchEvents.isNotEmpty()) {
+                    val hasWarning = lastBatchEvents.any { it.kind == ScanEventKind.WARNING || it.kind == ScanEventKind.ERROR }
+                    val hasAdded = lastBatchEvents.any { it.kind == ScanEventKind.ADDED || it.kind == ScanEventKind.UPDATED }
+                    val bgColor = when {
+                        hasAdded -> SmtGreenBg
+                        hasWarning -> SmtAmberBg
+                        else -> SmtCard
+                    }
+                    val borderColor = when {
+                        hasAdded -> SmtGreen.copy(alpha = 0.5f)
+                        hasWarning -> SmtAmberInk.copy(alpha = 0.45f)
+                        else -> SmtLine
+                    }
+                    Surface(
+                        color = bgColor,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, borderColor),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            val preview = lastBatchEvents.take(5)
+                            preview.forEach { ev ->
+                                val tint = when (ev.kind) {
+                                    ScanEventKind.ADDED, ScanEventKind.SAVED -> SmtGreen
+                                    ScanEventKind.UPDATED -> SmtAccent
+                                    ScanEventKind.DUPLICATE, ScanEventKind.WARNING, ScanEventKind.UNMATCHED -> SmtAmberInk
+                                    ScanEventKind.ERROR -> SmtRed
+                                }
+                                Text(
+                                    text = if (ev.detail.isNotBlank()) "${ev.title} — ${ev.detail}" else ev.title,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tint,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (lastBatchEvents.size > preview.size) {
+                                Text(
+                                    text = "+ ${lastBatchEvents.size - preview.size} więcej — kliknij Lista ($scannedCount), aby zobaczyć cały dziennik.",
+                                    fontSize = 11.sp,
+                                    color = SmtMuted,
+                                )
+                            }
+                        }
+                    }
                 }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

@@ -27,9 +27,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.example.stockscanner.net.AuthState
+import com.example.stockscanner.net.BatchImportResult
 import com.example.stockscanner.net.HubApiClient
 import com.example.stockscanner.net.HubInfo
 import com.example.stockscanner.parser.BrokerRegistry
+import com.example.stockscanner.parser.ScanEvent
+import com.example.stockscanner.parser.ScanEventKind
 import com.example.stockscanner.parser.ScannedPosition
 import com.example.stockscanner.ui.CameraScannerScreen
 import com.example.stockscanner.ui.HubProfileScreen
@@ -62,10 +65,36 @@ class MainActivity : ComponentActivity() {
 
                 var selectedBroker by remember { mutableStateOf("REVOLUT") }
                 var positions by remember { mutableStateOf<List<ScannedPosition>>(emptyList()) }
+                var scanEvents by remember { mutableStateOf<List<ScanEvent>>(emptyList()) }
+                var lastBatchEvents by remember { mutableStateOf<List<ScanEvent>>(emptyList()) }
                 var lastRawLines by remember { mutableStateOf<List<String>>(emptyList()) }
-                var scanFeedback by remember { mutableStateOf<String?>(null) }
                 var reviewMsg by remember { mutableStateOf<String?>(null) }
                 var reviewIsErr by remember { mutableStateOf(false) }
+
+                fun appendEvents(newEvents: List<ScanEvent>) {
+                    scanEvents = (newEvents + scanEvents).take(120)
+                }
+
+                fun handleBatchResult(res: BatchImportResult) {
+                    val events = mutableListOf<ScanEvent>()
+                    res.savedDetails.forEach { line ->
+                        events += ScanEvent(kind = ScanEventKind.SAVED, title = "Zapisano", detail = line)
+                    }
+                    res.unmatchedSymbols.forEach { sym ->
+                        events += ScanEvent(
+                            kind = ScanEventKind.UNMATCHED,
+                            title = "Brak w bazie: $sym",
+                            detail = "Dodaj ten instrument w aplikacji głównej",
+                        )
+                    }
+                    res.errorMessages.forEach { err ->
+                        events += ScanEvent(kind = ScanEventKind.ERROR, title = "Błąd zapisu", detail = err)
+                    }
+                    appendEvents(events)
+                    reviewMsg = res.rawMessage +
+                        if (res.unmatchedSymbols.isNotEmpty()) " Brak w bazie: ${res.unmatchedSymbols.joinToString()}" else ""
+                    reviewIsErr = res.savedCount == 0 && (res.errorMessages.isNotEmpty() || res.unmatchedSymbols.isNotEmpty())
+                }
 
                 fun refreshServer(targetUrl: String) {
                     scope.launch {
@@ -172,25 +201,70 @@ class MainActivity : ComponentActivity() {
                             1 -> CameraScannerScreen(
                                 selectedBroker = selectedBroker,
                                 scannedCount = positions.size,
-                                lastFeedback = scanFeedback,
+                                lastBatchEvents = lastBatchEvents,
                                 onBrokerSelected = { selectedBroker = it },
                                 onCaptureLines = { lines, broker ->
                                     lastRawLines = lines
                                     val found = BrokerRegistry.parseWith(broker, lines)
-                                    val before = positions.size
-                                    positions = BrokerRegistry.mergeDeduplicated(positions, found)
-                                    val added = positions.size - before
-                                    scanFeedback = if (found.isEmpty()) {
-                                        "Nie wykryto pozycji (${lines.size} linii OCR). Zbliż aparat lub zmień brokera."
+                                    val batchEvents = mutableListOf<ScanEvent>()
+
+                                    if (found.isEmpty()) {
+                                        val sample = lines.take(3).joinToString(" | ")
+                                        batchEvents += ScanEvent(
+                                            kind = ScanEventKind.WARNING,
+                                            title = "0 pozycji z ${lines.size} linii ($broker)",
+                                            detail = if (sample.isNotBlank()) "OCR widział: $sample" else "Brak tekstu",
+                                        )
                                     } else {
-                                        "Wykryto ${found.size} (${if (added > 0) "+$added nowych" else "duplikaty pominięte"}). Możesz przewinąć drugi telefon."
+                                        val prevByKey = positions.associateBy { it.dedupKey }
+                                        val prevBySymbol = positions.associateBy { it.symbol.trim().uppercase() }
+                                        found.forEach { item ->
+                                            val priceTxt = if (item.avgCost > 0.0) " @ ${item.avgCost} ${item.currency}" else ""
+                                            val prevKey = prevByKey[item.dedupKey]
+                                            val prevSym = prevBySymbol[item.symbol.trim().uppercase()]
+                                            when {
+                                                prevKey == null && prevSym == null -> {
+                                                    batchEvents += ScanEvent(
+                                                        kind = ScanEventKind.ADDED,
+                                                        title = "+ ${item.symbol}",
+                                                        detail = "${item.shares} szt.$priceTxt [$broker]",
+                                                    )
+                                                }
+                                                prevKey == null && prevSym != null -> {
+                                                    batchEvents += ScanEvent(
+                                                        kind = ScanEventKind.WARNING,
+                                                        title = "⚠ Duplikat ${item.symbol}",
+                                                        detail = "Już na liście pod ${prevSym.broker} (dodano też [$broker])",
+                                                    )
+                                                }
+                                                prevKey != null && item.avgCost > 0.0 && prevKey.avgCost <= 0.0 -> {
+                                                    batchEvents += ScanEvent(
+                                                        kind = ScanEventKind.UPDATED,
+                                                        title = "~ ${item.symbol}",
+                                                        detail = "Uzupełniono cenę ${item.avgCost} ${item.currency}",
+                                                    )
+                                                }
+                                                else -> {
+                                                    batchEvents += ScanEvent(
+                                                        kind = ScanEventKind.DUPLICATE,
+                                                        title = "= ${item.symbol}",
+                                                        detail = "Pominięto duplikat ($broker)",
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        positions = BrokerRegistry.mergeDeduplicated(positions, found)
                                     }
+
+                                    lastBatchEvents = batchEvents
+                                    appendEvents(batchEvents)
                                 },
                                 onOpenReview = { tab = 2 },
                             )
 
                             2 -> ReviewAndSaveScreen(
                                 positions = positions,
+                                scanEvents = scanEvents,
                                 lastRawLines = lastRawLines,
                                 selectedBroker = selectedBroker,
                                 isAuthenticated = authState?.authenticated == true,
@@ -202,7 +276,19 @@ class MainActivity : ComponentActivity() {
                                     positions = positions.map { if (it.id == updated.id) updated else it }
                                 },
                                 onDelete = { id ->
+                                    val removed = positions.firstOrNull { it.id == id }
                                     positions = positions.filterNot { it.id == id }
+                                    if (removed != null) {
+                                        appendEvents(
+                                            listOf(
+                                                ScanEvent(
+                                                    kind = ScanEventKind.WARNING,
+                                                    title = "Usunięto ${removed.symbol}",
+                                                    detail = "Broker: ${removed.broker}",
+                                                )
+                                            )
+                                        )
+                                    }
                                 },
                                 onAddManual = {
                                     positions = positions + ScannedPosition(
@@ -214,30 +300,53 @@ class MainActivity : ComponentActivity() {
                                         rawSnippet = "Dodano ręcznie",
                                     )
                                 },
+                                onDeduplicateSymbols = {
+                                    val before = positions.size
+                                    val bestBySym = LinkedHashMap<String, ScannedPosition>()
+                                    positions.forEach { p ->
+                                        val key = p.symbol.trim().uppercase()
+                                        val prev = bestBySym[key]
+                                        if (prev == null || (p.avgCost > 0.0 && prev.avgCost <= 0.0) || p.confidence > prev.confidence) {
+                                            bestBySym[key] = p
+                                        }
+                                    }
+                                    positions = bestBySym.values.toList()
+                                    val removed = before - positions.size
+                                    if (removed > 0) {
+                                        appendEvents(
+                                            listOf(
+                                                ScanEvent(
+                                                    kind = ScanEventKind.UPDATED,
+                                                    title = "Usunięto duplikaty: $removed",
+                                                    detail = "Pozostawiono ${positions.size} unikalnych tickerów",
+                                                )
+                                            )
+                                        )
+                                    }
+                                },
                                 onClearAll = {
                                     positions = emptyList()
+                                    scanEvents = emptyList()
+                                    lastBatchEvents = emptyList()
                                     reviewMsg = null
                                 },
+                                onGoToHub = { tab = 0 },
                                 onAcceptEduAndSave = {
                                     scope.launch {
                                         isBusy = true
                                         apiClient.ackEdu().onSuccess {
                                             apiClient.fetchAuthMe().onSuccess { st -> authState = st }
                                             apiClient.savePositionsBatch(positions, selectedBroker)
-                                                .onSuccess { res ->
-                                                    reviewMsg = res.rawMessage +
-                                                        if (res.unmatchedSymbols.isNotEmpty())
-                                                            " Brak w bazie: ${res.unmatchedSymbols.joinToString()}"
-                                                        else ""
-                                                    reviewIsErr = false
-                                                }
+                                                .onSuccess { res -> handleBatchResult(res) }
                                                 .onFailure {
                                                     reviewMsg = it.message
                                                     reviewIsErr = true
+                                                    appendEvents(listOf(ScanEvent(kind = ScanEventKind.ERROR, title = "Błąd zapisu", detail = it.message ?: "")))
                                                 }
                                         }.onFailure {
                                             reviewMsg = it.message
                                             reviewIsErr = true
+                                            appendEvents(listOf(ScanEvent(kind = ScanEventKind.ERROR, title = "Błąd akceptacji", detail = it.message ?: "")))
                                         }
                                         isBusy = false
                                     }
@@ -246,16 +355,11 @@ class MainActivity : ComponentActivity() {
                                     scope.launch {
                                         isBusy = true
                                         apiClient.savePositionsBatch(positions, selectedBroker)
-                                            .onSuccess { res ->
-                                                reviewMsg = res.rawMessage +
-                                                    if (res.unmatchedSymbols.isNotEmpty())
-                                                        " Brak w bazie: ${res.unmatchedSymbols.joinToString()}"
-                                                    else ""
-                                                reviewIsErr = res.savedCount == 0 && res.errorMessages.isNotEmpty()
-                                            }
+                                            .onSuccess { res -> handleBatchResult(res) }
                                             .onFailure {
                                                 reviewMsg = it.message ?: "Błąd zapisu"
                                                 reviewIsErr = true
+                                                appendEvents(listOf(ScanEvent(kind = ScanEventKind.ERROR, title = "Błąd zapisu", detail = it.message ?: "")))
                                             }
                                         isBusy = false
                                     }

@@ -41,6 +41,7 @@ data class AuthState(
 
 data class BatchImportResult(
     val savedCount: Int,
+    val savedDetails: List<String>,
     val unmatchedSymbols: List<String>,
     val errorMessages: List<String>,
     val rawMessage: String,
@@ -192,6 +193,19 @@ class HubApiClient(initialBaseUrl: String = DEFAULT_BASE_URL) {
                 val savedArr = obj.optJSONArray("saved") ?: JSONArray()
                 val unmatchedArr = obj.optJSONArray("unmatched") ?: JSONArray()
                 val errArr = obj.optJSONArray("errors") ?: JSONArray()
+                val savedDetails = (0 until savedArr.length()).map {
+                    val s = savedArr.getJSONObject(it)
+                    val inp = s.optString("input_symbol")
+                    val matched = s.optString("matched_symbol")
+                    val action = s.optString("action", "saved")
+                    val shares = s.optDouble("shares", 0.0)
+                    val broker = s.optString("broker")
+                    if (inp.equals(matched, ignoreCase = true)) {
+                        "$matched ($shares szt., $broker) → $action"
+                    } else {
+                        "$inp → $matched ($shares szt., $broker) → $action"
+                    }
+                }
                 val unmatched = (0 until unmatchedArr.length()).map {
                     unmatchedArr.getJSONObject(it).optString("symbol")
                 }
@@ -201,6 +215,7 @@ class HubApiClient(initialBaseUrl: String = DEFAULT_BASE_URL) {
                 }
                 BatchImportResult(
                     savedCount = savedArr.length(),
+                    savedDetails = savedDetails,
                     unmatchedSymbols = unmatched,
                     errorMessages = errs,
                     rawMessage = "Zapisano: ${savedArr.length()}, niedopasowanych: ${unmatched.size}, błędów: ${errs.size}.",

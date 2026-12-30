@@ -3,6 +3,7 @@ package com.example.stockscanner.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -36,13 +38,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.stockscanner.parser.ScanEvent
+import com.example.stockscanner.parser.ScanEventKind
 import com.example.stockscanner.parser.ScannedPosition
 
 @Composable
 fun ReviewAndSaveScreen(
     positions: List<ScannedPosition>,
+    scanEvents: List<ScanEvent>,
     lastRawLines: List<String>,
     selectedBroker: String,
     isAuthenticated: Boolean,
@@ -53,12 +59,22 @@ fun ReviewAndSaveScreen(
     onUpdate: (ScannedPosition) -> Unit,
     onDelete: (String) -> Unit,
     onAddManual: () -> Unit,
+    onDeduplicateSymbols: () -> Unit,
     onClearAll: () -> Unit,
+    onGoToHub: () -> Unit,
     onAcceptEduAndSave: () -> Unit,
     onSaveBatch: () -> Unit,
 ) {
     var showRawOcr by remember { mutableStateOf(false) }
     var showEduDialog by remember { mutableStateOf(false) }
+    var showLog by remember { mutableStateOf(true) }
+
+    val symbolCounts = remember(positions) {
+        positions.groupingBy { it.symbol.trim().uppercase() }.eachCount()
+    }
+    val duplicateCount = remember(symbolCounts) {
+        symbolCounts.values.sumOf { (it - 1).coerceAtLeast(0) }
+    }
 
     if (showEduDialog) {
         AlertDialog(
@@ -79,19 +95,88 @@ fun ReviewAndSaveScreen(
         )
     }
 
-    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Header row (weight prevents "+ Dodaj" from squishing on 360dp screens)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column {
-                Text("Weryfikacja pozycji (${positions.size})", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = SmtInk)
-                Text("Sprawdź kropki/przecinki w ilościach przed zapisem.", fontSize = 12.sp, color = SmtMuted)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Weryfikacja pozycji (${positions.size})",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = SmtInk,
+                    maxLines = 1,
+                )
+                Text(
+                    text = "Sprawdź tickery, duplikaty i przecinki przed zapisem.",
+                    fontSize = 12.sp,
+                    color = SmtMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            OutlinedButton(onClick = onAddManual) {
+            OutlinedButton(
+                onClick = onAddManual,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+            ) {
                 Icon(Icons.Rounded.Add, contentDescription = null)
-                Text("Dodaj")
+                Text("Dodaj", maxLines = 1)
+            }
+        }
+
+        // Duplicate warning banner
+        if (duplicateCount > 0) {
+            Surface(
+                color = SmtAmberBg,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, SmtAmberInk.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Rounded.Warning, contentDescription = null, tint = SmtAmberInk)
+                    Text(
+                        text = "Wykryto duplikaty tickerów: $duplicateCount",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SmtAmberInk,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onDeduplicateSymbols) {
+                        Text("Usuń duplikaty", fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                }
+            }
+        }
+
+        // Auth status warning so user always knows why Save is local-only vs synced
+        if (!isAuthenticated && positions.isNotEmpty()) {
+            Surface(
+                color = SmtAmberBg,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Zapisane tylko lokalnie. Zaloguj się w Hub / Profil, aby wysłać do bazy.",
+                        fontSize = 11.5.sp,
+                        color = SmtAmberInk,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onGoToHub) {
+                        Text("Zaloguj", maxLines = 1)
+                    }
+                }
             }
         }
 
@@ -115,6 +200,52 @@ fun ReviewAndSaveScreen(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            // Activity log (every position read, duplicate, error, or saved item)
+            if (scanEvents.isNotEmpty()) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = SmtCard),
+                        border = BorderStroke(1.dp, SmtLine),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Dziennik skanowania i zapisu (${scanEvents.size})",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = SmtInk,
+                                )
+                                TextButton(onClick = { showLog = !showLog }) {
+                                    Text(if (showLog) "Zwiń" else "Pokaż")
+                                }
+                            }
+                            if (showLog) {
+                                scanEvents.take(25).forEach { ev ->
+                                    val color = when (ev.kind) {
+                                        ScanEventKind.ADDED, ScanEventKind.SAVED -> SmtGreen
+                                        ScanEventKind.UPDATED -> SmtAccent
+                                        ScanEventKind.DUPLICATE, ScanEventKind.WARNING, ScanEventKind.UNMATCHED -> SmtAmberInk
+                                        ScanEventKind.ERROR -> SmtRed
+                                    }
+                                    Text(
+                                        text = "[${ev.timeLabel}] ${ev.title}" +
+                                            if (ev.detail.isNotBlank()) " — ${ev.detail}" else "",
+                                        fontSize = 11.sp,
+                                        color = color,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             if (positions.isEmpty()) {
                 item {
                     Card(
@@ -136,7 +267,13 @@ fun ReviewAndSaveScreen(
             }
 
             items(positions, key = { it.id }) { pos ->
-                EditablePositionCard(pos = pos, onUpdate = onUpdate, onDelete = { onDelete(pos.id) })
+                val symCount = symbolCounts[pos.symbol.trim().uppercase()] ?: 1
+                EditablePositionCard(
+                    pos = pos,
+                    isDuplicateTicker = symCount > 1,
+                    onUpdate = onUpdate,
+                    onDelete = { onDelete(pos.id) },
+                )
             }
 
             if (lastRawLines.isNotEmpty()) {
@@ -164,21 +301,28 @@ fun ReviewAndSaveScreen(
         }
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onClearAll, enabled = positions.isNotEmpty() && !isBusy) {
-                Text("Wyczyść")
+            OutlinedButton(onClick = onClearAll, enabled = (positions.isNotEmpty() || scanEvents.isNotEmpty()) && !isBusy) {
+                Text("Wyczyść", maxLines = 1)
             }
             Button(
                 onClick = {
-                    if (needsEduAck) showEduDialog = true else onSaveBatch()
+                    if (!isAuthenticated) {
+                        onGoToHub()
+                    } else if (needsEduAck) {
+                        showEduDialog = true
+                    } else {
+                        onSaveBatch()
+                    }
                 },
-                enabled = positions.isNotEmpty() && !isBusy && isAuthenticated,
+                enabled = positions.isNotEmpty() && !isBusy,
                 modifier = Modifier.weight(1f),
             ) {
                 Icon(Icons.Rounded.CloudUpload, contentDescription = null)
                 Spacer(Modifier.padding(horizontal = 4.dp))
                 Text(
-                    text = if (isAuthenticated) "Zapisz do portfela ($selectedBroker)" else "Zaloguj się w zakładce Hub",
+                    text = if (isAuthenticated) "Zapisz do bazy ($selectedBroker)" else "Zaloguj się i zapisz",
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
                 )
             }
         }
@@ -188,6 +332,7 @@ fun ReviewAndSaveScreen(
 @Composable
 private fun EditablePositionCard(
     pos: ScannedPosition,
+    isDuplicateTicker: Boolean,
     onUpdate: (ScannedPosition) -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -195,11 +340,19 @@ private fun EditablePositionCard(
     var avgText by remember(pos.id) { mutableStateOf(if (pos.avgCost > 0.0) pos.avgCost.toString() else "") }
 
     Card(
-        colors = CardDefaults.cardColors(containerColor = SmtCard),
-        border = BorderStroke(1.dp, SmtLine),
+        colors = CardDefaults.cardColors(containerColor = if (isDuplicateTicker) SmtAmberBg else SmtCard),
+        border = BorderStroke(if (isDuplicateTicker) 1.5.dp else 1.dp, if (isDuplicateTicker) SmtAmberInk else SmtLine),
         shape = RoundedCornerShape(12.dp),
     ) {
         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (isDuplicateTicker) {
+                Text(
+                    text = "⚠ Duplikat tickera ${pos.symbol} — sprawdź, czy nie zeskanowano go dwa razy",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = SmtAmberInk,
+                )
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedTextField(
                     value = pos.symbol,

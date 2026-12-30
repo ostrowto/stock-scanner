@@ -40,6 +40,8 @@ class RevolutParser : BrokerParser {
             val nearby = cleaned.subList(i, minOf(i + 2, cleaned.size)).joinToString(" | ")
             val money = (if (i + 1 < cleaned.size) OcrTextUtils.extractMoney(cleaned[i]) + OcrTextUtils.extractMoney(cleaned[i + 1])
             else OcrTextUtils.extractMoney(cleaned[i])).firstOrNull()
+            // OCR sometimes reads "€" at end of a price token as lowercase "e"
+            val eurMisread = Regex("""\s+[e€]\s*$""").containsMatchIn(line)
 
             // Pattern 1: "0.54321 AAPL" or "1.25 szt. NVDA"
             qtyThenTicker.find(line)?.let { m ->
@@ -48,11 +50,12 @@ class RevolutParser : BrokerParser {
                 val sym = if (rawTok == rawTok.uppercase() || rawTok.length >= 2) OcrTextUtils.normalizeTicker(rawTok) else null
                 if (qty != null && qty > 0.0 && sym != null && OcrTextUtils.extractTicker(sym) != null) {
                     val avgCost = money?.let { if (qty > 0.0) (it.amount / qty) else 0.0 } ?: 0.0
+                    val cur = money?.currency ?: if (eurMisread) "EUR" else OcrTextUtils.detectCurrency(nearby)
                     results += ScannedPosition(
                         symbol = sym,
                         shares = qty,
                         avgCost = roundCost(avgCost),
-                        currency = money?.currency ?: OcrTextUtils.detectCurrency(nearby),
+                        currency = cur,
                         broker = brokerCode,
                         rawSnippet = line,
                         confidence = 0.88f,
