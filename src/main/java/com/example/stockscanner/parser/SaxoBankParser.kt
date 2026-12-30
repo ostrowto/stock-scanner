@@ -67,7 +67,7 @@ class SaxoBankParser : BrokerParser {
                 else -> OcrTextUtils.detectCurrency(line, fallback = "USD")
             }
 
-            var shares = qtyRegex.find(line)?.let { OcrTextUtils.parseNumber(it.groupValues[1]) }
+            var shares = qtyRegex.find(line)?.let { OcrTextUtils.parseShareNumber(it.groupValues[1]) }
                 ?: OcrTextUtils.extractShareCountWithLabel(line)
             var avgCost = openPriceRegex.find(line)?.let { OcrTextUtils.parseNumber(it.groupValues[1]) } ?: 0.0
             var currency = defaultCur
@@ -80,7 +80,7 @@ class SaxoBankParser : BrokerParser {
                 if (nextSaxo != null && !nextSaxo.groupValues[1].equals(ticker, ignoreCase = true)) break
 
                 if (shares == null) {
-                    val found = qtyRegex.find(nxt)?.let { OcrTextUtils.parseNumber(it.groupValues[1]) }
+                    val found = qtyRegex.find(nxt)?.let { OcrTextUtils.parseShareNumber(it.groupValues[1]) }
                         ?: OcrTextUtils.extractShareCountWithLabel(nxt)
                         ?: OcrTextUtils.extractStandaloneShareCandidate(nxt)
                     if (found != null && found > 0.0) {
@@ -104,7 +104,7 @@ class SaxoBankParser : BrokerParser {
                 results += ScannedPosition(
                     symbol = ticker,
                     shares = shares,
-                    avgCost = kotlin.math.round(avgCost * 100.0) / 100.0,
+                    avgCost = avgCost,
                     currency = currency,
                     broker = brokerCode,
                     rawSnippet = snippet,

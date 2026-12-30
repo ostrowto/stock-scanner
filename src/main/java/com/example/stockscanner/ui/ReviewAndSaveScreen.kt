@@ -41,6 +41,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.stockscanner.parser.OcrTextUtils
 import com.example.stockscanner.parser.ScanEvent
 import com.example.stockscanner.parser.ScanEventKind
 import com.example.stockscanner.parser.ScannedPosition
@@ -336,8 +337,8 @@ private fun EditablePositionCard(
     onUpdate: (ScannedPosition) -> Unit,
     onDelete: () -> Unit,
 ) {
-    var sharesText by remember(pos.id) { mutableStateOf(pos.shares.toString()) }
-    var avgText by remember(pos.id) { mutableStateOf(if (pos.avgCost > 0.0) pos.avgCost.toString() else "") }
+    var sharesText by remember(pos.id) { mutableStateOf(OcrTextUtils.formatExactDecimal(pos.shares)) }
+    var avgText by remember(pos.id) { mutableStateOf(if (pos.avgCost > 0.0) OcrTextUtils.formatExactDecimal(pos.avgCost) else "") }
 
     Card(
         colors = CardDefaults.cardColors(containerColor = if (isDuplicateTicker) SmtAmberBg else SmtCard),

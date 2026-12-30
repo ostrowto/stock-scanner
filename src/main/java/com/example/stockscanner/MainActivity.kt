@@ -31,6 +31,7 @@ import com.example.stockscanner.net.BatchImportResult
 import com.example.stockscanner.net.HubApiClient
 import com.example.stockscanner.net.HubInfo
 import com.example.stockscanner.parser.BrokerRegistry
+import com.example.stockscanner.parser.OcrTextUtils
 import com.example.stockscanner.parser.ScanEvent
 import com.example.stockscanner.parser.ScanEventKind
 import com.example.stockscanner.parser.ScannedPosition
@@ -219,7 +220,8 @@ class MainActivity : ComponentActivity() {
                                         val prevByKey = positions.associateBy { it.dedupKey }
                                         val prevBySymbol = positions.associateBy { it.symbol.trim().uppercase() }
                                         found.forEach { item ->
-                                            val priceTxt = if (item.avgCost > 0.0) " @ ${item.avgCost} ${item.currency}" else ""
+                                            val sharesTxt = OcrTextUtils.formatExactDecimal(item.shares)
+                                            val priceTxt = if (item.avgCost > 0.0) " @ ${OcrTextUtils.formatExactDecimal(item.avgCost)} ${item.currency}" else ""
                                             val prevKey = prevByKey[item.dedupKey]
                                             val prevSym = prevBySymbol[item.symbol.trim().uppercase()]
                                             when {
@@ -227,7 +229,7 @@ class MainActivity : ComponentActivity() {
                                                     batchEvents += ScanEvent(
                                                         kind = ScanEventKind.ADDED,
                                                         title = "+ ${item.symbol}",
-                                                        detail = "${item.shares} szt.$priceTxt [$broker]",
+                                                        detail = "$sharesTxt szt.$priceTxt [$broker]",
                                                     )
                                                 }
                                                 prevKey == null && prevSym != null -> {
@@ -241,7 +243,7 @@ class MainActivity : ComponentActivity() {
                                                     batchEvents += ScanEvent(
                                                         kind = ScanEventKind.UPDATED,
                                                         title = "~ ${item.symbol}",
-                                                        detail = "Uzupełniono cenę ${item.avgCost} ${item.currency}",
+                                                        detail = "Uzupełniono cenę ${OcrTextUtils.formatExactDecimal(item.avgCost)} ${item.currency}",
                                                     )
                                                 }
                                                 else -> {

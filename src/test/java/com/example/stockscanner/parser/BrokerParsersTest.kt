@@ -192,4 +192,32 @@ class BrokerParsersTest {
         assertEquals("CDR", parsed[1].symbol)
         assertEquals(12.0, parsed[1].shares, 1e-6)
     }
+
+    @Test
+    fun exactSharePrecision_preservesAllDecimalsWithoutRounding() {
+        assertEquals(0.125, OcrTextUtils.parseShareNumber("0,125")!!, 1e-12)
+        assertEquals(1.375, OcrTextUtils.parseShareNumber("1,375")!!, 1e-12)
+        assertEquals(0.00001234, OcrTextUtils.parseShareNumber("0,00001234")!!, 1e-12)
+        assertEquals("0.00001234", OcrTextUtils.formatExactDecimal(0.00001234))
+        assertEquals("0.125", OcrTextUtils.formatExactDecimal(0.125))
+        assertEquals(1234.0, OcrTextUtils.parseNumber("1,234")!!, 1e-6)
+
+        val xtbLines = listOf(
+            "XTB",
+            "AAPL.US",
+            "0,125 akcji",
+            "Cena otw. 214,3456 USD",
+            "SXR8.DE",
+            "0.00451234 szt.",
+            "Cena otw. 512,9875 EUR",
+        )
+        val parsed = BrokerRegistry.parseWith("XTB", xtbLines)
+        assertEquals(2, parsed.size)
+        val aapl = parsed.first { it.symbol == "AAPL" }
+        assertEquals(0.125, aapl.shares, 1e-12)
+        assertEquals(214.3456, aapl.avgCost, 1e-12)
+        val sxr8 = parsed.first { it.symbol == "SXR8" }
+        assertEquals(0.00451234, sxr8.shares, 1e-12)
+        assertEquals(512.9875, sxr8.avgCost, 1e-12)
+    }
 }

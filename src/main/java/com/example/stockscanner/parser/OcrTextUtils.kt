@@ -56,7 +56,7 @@ object OcrTextUtils {
         RegexOption.IGNORE_CASE
     )
     private val CURRENCY_VALUE_REGEX = Regex(
-        """(?:(\$|€|£|PLN|USD|EUR|GBP|CHF|DKK|SEK|NOK|z[lł])\s*(\d{1,3}(?:[ \u00A0.,]\d{3})*(?:[.,]\d{1,4})?|\d+(?:[.,]\d{1,4})?)|(\d{1,3}(?:[ \u00A0.,]\d{3})*(?:[.,]\d{1,4})?|\d+(?:[.,]\d{1,4})?)\s*(\$|€|£|PLN|USD|EUR|GBP|CHF|DKK|SEK|NOK|z[lł]))""",
+        """(?:(\$|€|£|PLN|USD|EUR|GBP|CHF|DKK|SEK|NOK|z[lł])\s*(\d{1,3}(?:[ \u00A0.,]\d{3})*(?:[.,]\d{1,8})?|\d+(?:[.,]\d{1,8})?)|(\d{1,3}(?:[ \u00A0.,]\d{3})*(?:[.,]\d{1,8})?|\d+(?:[.,]\d{1,8})?)\s*(\$|€|£|PLN|USD|EUR|GBP|CHF|DKK|SEK|NOK|z[lł]))""",
         RegexOption.IGNORE_CASE
     )
 
@@ -96,7 +96,15 @@ object OcrTextUtils {
         return null
     }
 
-    fun parseNumber(raw: String): Double? {
+    fun parseNumber(raw: String): Double? = parseDecimal(raw, preferCommaAsDecimal = false)
+
+    /**
+     * Exact share-count parser: preserves all visible decimal digits and NEVER strips a single
+     * comma as a thousands separator (e.g. Polish "0,125" -> 0.125, "1,375" -> 1.375).
+     */
+    fun parseShareNumber(raw: String): Double? = parseDecimal(raw, preferCommaAsDecimal = true)
+
+    private fun parseDecimal(raw: String, preferCommaAsDecimal: Boolean): Double? {
         var s = raw.trim().replace("\u00A0", "").replace(" ", "")
         if (s.isEmpty()) return null
         val lastComma = s.lastIndexOf(',')
@@ -107,13 +115,35 @@ object OcrTextUtils {
                 else s.replace(",", "")
             }
             lastComma > -1 -> {
+                val commaCount = s.count { it == ',' }
+                val intPart = s.substring(0, lastComma)
                 val fracLen = s.length - lastComma - 1
-                if (fracLen == 3 && s.count { it == ',' } >= 1) s.replace(",", "")
-                else s.replace(',', '.')
+                when {
+                    commaCount >= 2 -> s.replace(",", "")
+                    intPart == "0" || intPart == "-0" || intPart == "+0" -> s.replace(',', '.')
+                    preferCommaAsDecimal -> s.replace(',', '.')
+                    fracLen == 3 && intPart.isNotEmpty() && intPart.all { it.isDigit() } -> s.replace(",", "")
+                    else -> s.replace(',', '.')
+                }
             }
             else -> s
         }
         return s.toDoubleOrNull()
+    }
+
+    /** Clean IEEE-754 division noise (e.g. total / shares) while preserving up to 6 decimals. */
+    fun cleanComputedCost(v: Double): Double {
+        if (v <= 0.0 || !v.isFinite()) return 0.0
+        return java.math.BigDecimal.valueOf(v)
+            .setScale(6, java.math.RoundingMode.HALF_UP)
+            .stripTrailingZeros()
+            .toDouble()
+    }
+
+    /** Exact plain decimal string without scientific notation (e.g. 0.00001 -> "0.00001"). */
+    fun formatExactDecimal(value: Double): String {
+        if (!value.isFinite() || value == 0.0) return "0"
+        return java.math.BigDecimal.valueOf(value).stripTrailingZeros().toPlainString()
     }
 
     fun detectCurrency(text: String, fallback: String = "USD"): String {
@@ -189,10 +219,10 @@ object OcrTextUtils {
 
     fun extractShareCountWithLabel(line: String): Double? {
         SHARE_WORD_REGEX.find(line)?.let { m ->
-            return parseNumber(m.groupValues[1])?.takeIf { it > 0.0 }
+            return parseShareNumber(m.groupValues[1])?.takeIf { it > 0.0 }
         }
         PREFIX_VOL_REGEX.find(line)?.let { m ->
-            return parseNumber(m.groupValues[1])?.takeIf { it > 0.0 }
+            return parseShareNumber(m.groupValues[1])?.takeIf { it > 0.0 }
         }
         return null
     }
@@ -205,7 +235,7 @@ object OcrTextUtils {
         // Remove currency tokens and signed P&L deltas (+15,20 / -4,50) so they are never treated as share counts
         val stripped = SIGNED_NUMBER_REGEX.replace(CURRENCY_VALUE_REGEX.replace(line, " "), " ")
         for (m in NUMBER_TOKEN_REGEX.findAll(stripped)) {
-            val v = parseNumber(m.groupValues[1]) ?: continue
+            val v = parseShareNumber(m.groupValues[1]) ?: continue
             if (v > 0.0 && v < 1_000_000.0) return v
         }
         return null

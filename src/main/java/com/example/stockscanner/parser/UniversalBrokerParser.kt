@@ -47,7 +47,7 @@ class UniversalBrokerParser(
 
             if (shares != null && shares > 0.0) {
                 val avgCost = if (money != null) {
-                    kotlin.math.round((money.amount / shares) * 100.0) / 100.0
+                    OcrTextUtils.cleanComputedCost(money.amount / shares)
                 } else 0.0
                 results += ScannedPosition(
                     symbol = ticker,

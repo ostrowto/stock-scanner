@@ -125,7 +125,7 @@ class XtbParser : BrokerParser {
             var shares: Double? = null
             var snippet = line
             for (cl in cardLines) {
-                val labeled = buyVolRegex.find(cl)?.let { OcrTextUtils.parseNumber(it.groupValues[1]) }
+                val labeled = buyVolRegex.find(cl)?.let { OcrTextUtils.parseShareNumber(it.groupValues[1]) }
                     ?: OcrTextUtils.extractShareCountWithLabel(cl)
                 if (labeled != null && labeled > 0.0) {
                     shares = labeled
@@ -178,7 +178,7 @@ class XtbParser : BrokerParser {
                 results += ScannedPosition(
                     symbol = ticker,
                     shares = shares,
-                    avgCost = kotlin.math.round(avgCost * 100.0) / 100.0,
+                    avgCost = avgCost,
                     currency = currency,
                     broker = brokerCode,
                     rawSnippet = snippet,

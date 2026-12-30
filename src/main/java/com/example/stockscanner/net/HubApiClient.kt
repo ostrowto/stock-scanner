@@ -1,5 +1,6 @@
 package com.example.stockscanner.net
 
+import com.example.stockscanner.parser.OcrTextUtils
 import com.example.stockscanner.parser.ScannedPosition
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -198,12 +199,12 @@ class HubApiClient(initialBaseUrl: String = DEFAULT_BASE_URL) {
                     val inp = s.optString("input_symbol")
                     val matched = s.optString("matched_symbol")
                     val action = s.optString("action", "saved")
-                    val shares = s.optDouble("shares", 0.0)
+                    val sharesTxt = OcrTextUtils.formatExactDecimal(s.optDouble("shares", 0.0))
                     val broker = s.optString("broker")
                     if (inp.equals(matched, ignoreCase = true)) {
-                        "$matched ($shares szt., $broker) → $action"
+                        "$matched ($sharesTxt szt., $broker) → $action"
                     } else {
-                        "$inp → $matched ($shares szt., $broker) → $action"
+                        "$inp → $matched ($sharesTxt szt., $broker) → $action"
                     }
                 }
                 val unmatched = (0 until unmatchedArr.length()).map {

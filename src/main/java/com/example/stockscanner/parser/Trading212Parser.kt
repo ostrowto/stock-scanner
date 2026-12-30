@@ -65,7 +65,7 @@ class Trading212Parser : BrokerParser {
                         if (money != null && !nxt.startsWith("+") && !nxt.startsWith("-")) {
                             currency = money.currency
                             if (shares != null && shares!! > 0.0) {
-                                avgCost = money.amount / shares!!
+                                avgCost = OcrTextUtils.cleanComputedCost(money.amount / shares!!)
                             }
                         }
                     }
@@ -80,7 +80,7 @@ class Trading212Parser : BrokerParser {
                 results += ScannedPosition(
                     symbol = ticker,
                     shares = shares,
-                    avgCost = kotlin.math.round(avgCost * 100.0) / 100.0,
+                    avgCost = avgCost,
                     currency = currency,
                     broker = brokerCode,
                     rawSnippet = snippet,

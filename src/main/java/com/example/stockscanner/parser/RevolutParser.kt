@@ -45,16 +45,16 @@ class RevolutParser : BrokerParser {
 
             // Pattern 1: "0.54321 AAPL" or "1.25 szt. NVDA"
             qtyThenTicker.find(line)?.let { m ->
-                val qty = OcrTextUtils.parseNumber(m.groupValues[1])
+                val qty = OcrTextUtils.parseShareNumber(m.groupValues[1])
                 val rawTok = m.groupValues[2]
                 val sym = if (rawTok == rawTok.uppercase() || rawTok.length >= 2) OcrTextUtils.normalizeTicker(rawTok) else null
                 if (qty != null && qty > 0.0 && sym != null && OcrTextUtils.extractTicker(sym) != null) {
-                    val avgCost = money?.let { if (qty > 0.0) (it.amount / qty) else 0.0 } ?: 0.0
+                    val avgCost = money?.let { OcrTextUtils.cleanComputedCost(it.amount / qty) } ?: 0.0
                     val cur = money?.currency ?: if (eurMisread) "EUR" else OcrTextUtils.detectCurrency(nearby)
                     results += ScannedPosition(
                         symbol = sym,
                         shares = qty,
-                        avgCost = roundCost(avgCost),
+                        avgCost = avgCost,
                         currency = cur,
                         broker = brokerCode,
                         rawSnippet = line,
@@ -69,13 +69,13 @@ class RevolutParser : BrokerParser {
             // Pattern 2: "AAPL · 0.54321 shares"
             tickerThenQty.find(line)?.let { m ->
                 val sym = OcrTextUtils.extractTicker(m.groupValues[1].uppercase())
-                val qty = OcrTextUtils.parseNumber(m.groupValues[2])
+                val qty = OcrTextUtils.parseShareNumber(m.groupValues[2])
                 if (sym != null && qty != null && qty > 0.0) {
-                    val avgCost = money?.let { it.amount / qty } ?: 0.0
+                    val avgCost = money?.let { OcrTextUtils.cleanComputedCost(it.amount / qty) } ?: 0.0
                     results += ScannedPosition(
                         symbol = sym,
                         shares = qty,
-                        avgCost = roundCost(avgCost),
+                        avgCost = avgCost,
                         currency = money?.currency ?: OcrTextUtils.detectCurrency(nearby),
                         broker = brokerCode,
                         rawSnippet = line,
@@ -92,7 +92,4 @@ class RevolutParser : BrokerParser {
         }
         return BrokerRegistry.mergeDeduplicated(emptyList(), results)
     }
-
-    private fun roundCost(v: Double): Double =
-        if (v <= 0.0 || !v.isFinite()) 0.0 else kotlin.math.round(v * 100.0) / 100.0
 }
