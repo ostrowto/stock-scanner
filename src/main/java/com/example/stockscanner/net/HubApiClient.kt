@@ -188,6 +188,7 @@ class HubApiClient(initialBaseUrl: String = DEFAULT_BASE_URL) {
                 val payload = JSONObject()
                     .put("default_broker", defaultBroker)
                     .put("allow_zero_shares", true)
+                    .put("auto_create", true)
                     .put("positions", arr)
                 val (code, body) = request("POST", "/api/investor/positions/batch", payload)
                 val obj = JSONObject(body.ifBlank { "{}" })
