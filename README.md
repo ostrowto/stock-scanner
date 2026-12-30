@@ -46,7 +46,7 @@ Wykorzystywane endpointy:
 2. **Połącz z serwerem (opcjonalnie):** w zakładce **Hub / Profil** wpisz adres serwera i naciśnij **Połącz / Odśwież**.
 3. **Zaloguj się:** wybierz slot (`1–10`) i podaj PIN (4–12 cyfr) albo kliknij **Przetestuj skaner kamerą (tryb lokalny)**.
 4. **Skanuj:** w zakładce **Skaner** wybierz brokera, wyceluj w drugi telefon (pomaga latarka) i kliknij **Skanuj**. Możesz przewijać listę i doskanować kolejne ekrany — duplikaty (`ticker + broker`) łączą się automatycznie. Screenshot z galerii wczytasz przyciskiem **Zrzut**.
-5. **Sprawdź i zapisz:** w zakładce **Pozycje** popraw ewentualne liczby i kliknij **Zapisz do portfela**. Przy pierwszym zapisie zaakceptuj zastrzeżenie edukacyjne. Aplikacja pokaże, ile pozycji zapisano i których tickerów brakuje jeszcze w bazie.
+5. **Sprawdź i zapisz:** po każdym skanie aplikacja wyświetla **kolorowy raport każdej odczytanej pozycji** (zielony = dodano, bursztynowy = duplikat / ostrzeżenie / 0 pozycji z podglądem 3 linii OCR, czerwony = błąd). W zakładce **Pozycje** znajdziesz **Dziennik skanowania i zapisu** z godziną i statusem każdej pozycji z serwera, automatyczne **wykrywanie duplikatów tickerów** z przyciskiem **Usuń duplikaty** oraz pasek logowania. Popraw ewentualne liczby i kliknij **Zapisz do bazy** (przy pierwszym zapisie zaakceptuj zastrzeżenie edukacyjne). **Prywatność:** zeskanowana lista i dziennik działają wyłącznie lokalnie w pamięci aplikacji — nic nie trafia na GitHuba ani do logów.
 
 ## 6. Jak zdobyć gotowe paczki i APK?
 
