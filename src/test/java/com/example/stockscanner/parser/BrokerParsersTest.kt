@@ -140,4 +140,56 @@ class BrokerParsersTest {
         assertEquals(12.0, parsed[2].shares, 1e-6)
         assertEquals("PLN", parsed[2].currency)
     }
+
+    @Test
+    fun xtbParser_handlesPolishStackedCardsPnlAndOcrDotMisreads() {
+        val lines = listOf(
+            "XTB · Moje pozycje",
+            "KGHM",
+            "KGH.PL",
+            "+45,10 (+4,2%)",
+            "1 240,50 PLN",
+            "Kupno 3,5",
+            "iShares Core",
+            "SXR8,DE",
+            "+12,00",
+            "0,2541 akcji",
+            "Cena otw. 512,30 EUR",
+            "MSFT US",
+            "Wol. 2",
+        )
+        assertEquals("XTB", BrokerRegistry.autoDetect(lines)?.brokerCode)
+        val parsed = BrokerRegistry.parseWith("XTB", lines)
+        assertEquals(3, parsed.size)
+        val kgh = parsed.first { it.symbol == "KGH" }
+        assertEquals(3.5, kgh.shares, 1e-6)
+        assertEquals("PLN", kgh.currency)
+        val sxr8 = parsed.first { it.symbol == "SXR8" }
+        assertEquals(0.2541, sxr8.shares, 1e-6)
+        assertEquals(512.30, sxr8.avgCost, 0.01)
+        assertEquals("EUR", sxr8.currency)
+        val msft = parsed.first { it.symbol == "MSFT" }
+        assertEquals(2.0, msft.shares, 1e-6)
+        assertEquals("USD", msft.currency)
+    }
+
+    @Test
+    fun groupIntoRows_mergesTwoColumnBrokerCard() {
+        val boxes = listOf(
+            // Left column (tickers)
+            OcrTextUtils.OcrLineBox("AAPL.US", left = 20, top = 100, bottom = 140),
+            OcrTextUtils.OcrLineBox("CDR.PL", left = 20, top = 220, bottom = 260),
+            // Right column (share counts arriving later in textBlocks order!)
+            OcrTextUtils.OcrLineBox("Wol. 1.5", left = 600, top = 104, bottom = 142),
+            OcrTextUtils.OcrLineBox("12 szt.", left = 600, top = 224, bottom = 262),
+        )
+        val rows = OcrTextUtils.groupIntoRows(boxes)
+        assertEquals(2, rows.size)
+        val parsed = BrokerRegistry.parseWith("XTB", rows)
+        assertEquals(2, parsed.size)
+        assertEquals("AAPL", parsed[0].symbol)
+        assertEquals(1.5, parsed[0].shares, 1e-6)
+        assertEquals("CDR", parsed[1].symbol)
+        assertEquals(12.0, parsed[1].shares, 1e-6)
+    }
 }

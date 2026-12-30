@@ -28,21 +28,31 @@ object OcrTextUtils {
         "SAXO", "SAXOTRADER", "SAXOINVESTOR", "EXPOSURE", "EKSPOZYCJA", "LICZBA",
         "QUANTITY", "AMOUNT", "AMT", "XNAS", "XNYS", "ARCX", "XETR", "XWAR",
         "XLON", "XPAR", "XAMS", "XMIL", "XMCE", "XBRU", "XCSE", "XSTO", "XSWX",
+        "KUPNO", "KUP", "SPRZEDAJ", "SPRZEDAZ", "SPRZEDAŻ", "OTWARTE", "ZAMKNIETE",
+        "OTW", "RYNKOWA", "ILOSC", "ILOŚĆ", "NAZWA", "INSTRUMENT", "DEPOZYT",
+        "WALUTA", "MOJE", "SZUKAJ", "WART", "DZISIAJ", "HISTORIA", "PROWIZJA",
+        "SWAP", "OBROT", "OBRÓT", "IN", "ON", "AT", "TO", "BY", "OF", "NO", "DE",
+        "PL", "US", "UK", "FR", "ES", "IT", "NL", "CH", "DK", "SE", "FI", "BE",
     )
 
     private val BROKER_SUFFIXES = listOf(
-        ".US", ".PL", ".DE", ".F", ".WA", ".L", ".PA", ".AS", ".MI", ".MC", ".SW", ".T", ".UK", ".FR"
+        ".US", ".PL", ".DE", ".F", ".WA", ".L", ".PA", ".AS", ".MI", ".MC", ".SW",
+        ".T", ".UK", ".FR", ".ES", ".IT", ".NL", ".CH", ".DK", ".SE", ".NO", ".FI",
+        ".BE", ".PT", ".IE", ".AT", ".CZ", ".HU", ".RO", ".HK", ".EU", ".LU",
     )
 
-    private val SUFFIX_TICKER_REGEX = Regex("""\b([A-Z0-9]{1,6}\.(?:US|PL|DE|F|WA|L|PA|AS|MI|MC|SW|T|UK|FR))\b""")
+    private val SUFFIX_TICKER_REGEX = Regex(
+        """\b([A-Z0-9]{1,7}\.(?:US|PL|DE|F|WA|L|PA|AS|MI|MC|SW|T|UK|FR|ES|IT|NL|CH|DK|SE|NO|FI|BE|PT|IE|AT|CZ|HU|RO|HK|EU|LU))\b"""
+    )
     private val PLAIN_TICKER_REGEX = Regex("""\b([A-Z]{2,5}(?:-[A-Z])?)\b""")
+    private val SIGNED_NUMBER_REGEX = Regex("""[+-]\s*\d+(?:[ \u00A0]\d{3})*(?:[.,]\d+)?""")
     private val NUMBER_TOKEN_REGEX = Regex("""(?<!\w)(\d{1,3}(?:[ \u00A0]\d{3})*(?:[.,]\d+)?|\d+(?:[.,]\d+)?)(?!\s*%)""")
     private val SHARE_WORD_REGEX = Regex(
         """(\d+(?:[ \u00A0]\d{3})*(?:[.,]\d+)?)\s*(?:shares?|shs?|szt\.?|udzia[lł](?:y|[oó]w)?|units?|pcs|akcj[iea]|x)\b""",
         RegexOption.IGNORE_CASE
     )
     private val PREFIX_VOL_REGEX = Regex(
-        """(?:wol(?:umen)?|vol(?:ume)?|qty|quantity|liczba|ilo[sś][cć]|shares?)\s*[:=]?\s*(\d+(?:[ \u00A0]\d{3})*(?:[.,]\d+)?)""",
+        """(?:wol(?:umen)?\.?|vol(?:ume)?\.?|qty|quantity|liczba|ilo[sś][cć]|shares?)\s*[:=]?\s*(\d+(?:[ \u00A0]\d{3})*(?:[.,]\d+)?)""",
         RegexOption.IGNORE_CASE
     )
     private val CURRENCY_VALUE_REGEX = Regex(
@@ -114,11 +124,53 @@ object OcrTextUtils {
             "£" in u || "GBP" in u -> "GBP"
             "PLN" in u || "ZŁ" in u || "ZL" in u -> "PLN"
             "CHF" in u -> "CHF"
+            "DKK" in u -> "DKK"
+            "SEK" in u -> "SEK"
+            "NOK" in u -> "NOK"
             else -> fallback
         }
     }
 
     data class MoneyMatch(val amount: Double, val currency: String)
+
+    data class OcrLineBox(
+        val text: String,
+        val left: Int,
+        val top: Int,
+        val bottom: Int,
+    ) {
+        val centerY: Int get() = (top + bottom) / 2
+        val height: Int get() = (bottom - top).coerceAtLeast(1)
+    }
+
+    /**
+     * Reconstruct visual horizontal rows from ML Kit bounding boxes so 2-column broker cards
+     * (left: ticker/name, right: shares/value) stay together on the same logical line.
+     */
+    fun groupIntoRows(boxes: List<OcrLineBox>): List<String> {
+        val valid = boxes.filter { it.text.isNotBlank() }
+        if (valid.isEmpty()) return emptyList()
+
+        val sortedHeights = valid.map { it.height }.sorted()
+        val medianH = sortedHeights[sortedHeights.size / 2]
+        val rowTolerance = (medianH * 0.65).toInt().coerceAtLeast(10)
+
+        val rows = mutableListOf<MutableList<OcrLineBox>>()
+        for (item in valid.sortedBy { it.centerY }) {
+            val matchRow = rows.lastOrNull { row ->
+                val rowCenter = row.sumOf { it.centerY } / row.size
+                kotlin.math.abs(item.centerY - rowCenter) <= rowTolerance
+            }
+            if (matchRow != null) {
+                matchRow += item
+            } else {
+                rows += mutableListOf(item)
+            }
+        }
+        return rows.map { row ->
+            row.sortedBy { it.left }.joinToString("   ") { it.text.trim() }
+        }
+    }
 
     fun extractMoney(line: String): List<MoneyMatch> {
         val out = mutableListOf<MoneyMatch>()
@@ -150,8 +202,8 @@ object OcrTextUtils {
             val cleaned = line.replace(Regex("""[+-]?\d+(?:[.,]\d+)?\s*%"""), " ")
             return extractStandaloneShareCandidate(cleaned)
         }
-        // Remove currency tokens so we don't treat prices as share counts
-        val stripped = CURRENCY_VALUE_REGEX.replace(line, " ")
+        // Remove currency tokens and signed P&L deltas (+15,20 / -4,50) so they are never treated as share counts
+        val stripped = SIGNED_NUMBER_REGEX.replace(CURRENCY_VALUE_REGEX.replace(line, " "), " ")
         for (m in NUMBER_TOKEN_REGEX.findAll(stripped)) {
             val v = parseNumber(m.groupValues[1]) ?: continue
             if (v > 0.0 && v < 1_000_000.0) return v

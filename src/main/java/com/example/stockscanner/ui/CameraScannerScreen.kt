@@ -57,9 +57,11 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.stockscanner.parser.BrokerRegistry
+import com.example.stockscanner.parser.OcrTextUtils
 import com.example.stockscanner.parser.ScanEvent
 import com.example.stockscanner.parser.ScanEventKind
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.util.concurrent.Executors
@@ -102,7 +104,7 @@ fun CameraScannerScreen(
         if (uri != null) {
             runCatching { InputImage.fromFilePath(context, uri) }.onSuccess { image ->
                 textRecognizer.process(image).addOnSuccessListener { result ->
-                    val lines = result.textBlocks.flatMap { b -> b.lines.map { it.text } }
+                    val lines = extractSpatialRows(result)
                     val brokerToUse = BrokerRegistry.autoDetect(lines)?.brokerCode ?: selectedBroker
                     onCaptureLines(lines, brokerToUse)
                 }
@@ -121,7 +123,7 @@ fun CameraScannerScreen(
                 ) { result ->
                     val text = result?.getValue(textRecognizer)
                     if (text != null) {
-                        val lines = text.textBlocks.flatMap { b -> b.lines.map { it.text } }
+                        val lines = extractSpatialRows(text)
                         liveLines = lines
                         liveLineCount = lines.size
                         suggestedBroker = BrokerRegistry.autoDetect(lines)?.brokerCode
@@ -343,5 +345,24 @@ fun CameraScannerScreen(
                 }
             }
         }
+    }
+}
+
+private fun extractSpatialRows(text: Text): List<String> {
+    val boxes = text.textBlocks.flatMap { block ->
+        block.lines.map { line ->
+            val box = line.boundingBox
+            OcrTextUtils.OcrLineBox(
+                text = line.text,
+                left = box?.left ?: 0,
+                top = box?.top ?: 0,
+                bottom = box?.bottom ?: 0,
+            )
+        }
+    }
+    return if (boxes.any { it.bottom > it.top }) {
+        OcrTextUtils.groupIntoRows(boxes)
+    } else {
+        boxes.map { it.text }
     }
 }
