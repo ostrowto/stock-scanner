@@ -1,0 +1,180 @@
+package com.example.stockscanner.parser
+
+/**
+ * Shared OCR cleaning & number/ticker extraction utilities supporting both
+ * English (1,234.56) and Polish/European (1 234,56) formats.
+ */
+object OcrTextUtils {
+    private val STOP_WORDS = setOf(
+        "BUY", "SELL", "HOLD", "OPEN", "CLOSE", "LONG", "SHORT", "ORDER", "ORDERS",
+        "USD", "EUR", "GBP", "PLN", "CHF", "JPY", "CAD", "AUD", "SEK", "NOK", "DKK",
+        "ETF", "ETFS", "CFD", "CFDS", "OMI", "IPO", "OTC", "ISA", "GIA", "PIE", "PIES",
+        "AKCJE", "AKCJI", "SHARES", "SHARE", "UDZIAL", "UDZIALY", "UDZIAŁ", "UDZIAŁY",
+        "SZT", "QTY", "VOL", "VOLUME", "WOL", "WOLUMEN", "UNITS", "UNIT", "VALUE",
+        "WARTOSC", "WARTOŚĆ", "TOTAL", "RAZEM", "SUMA", "PORTFOLIO", "PORTFEL",
+        "INVEST", "INVESTED", "PROFIT", "LOSS", "ZYSK", "STRATA", "RETURN", "TODAY",
+        "DZIS", "DZIŚ", "PRICE", "CENA", "AVG", "AVERAGE", "SREDNIA", "ŚREDNIA",
+        "COST", "KOSZT", "CASH", "GOTOWKA", "GOTÓWKA", "FREE", "FUNDS", "MARGIN",
+        "REVOLUT", "TRADING", "XTB", "XSTATION", "DEGIRO", "ETORO", "IBKR", "MBANK",
+        "BOSSA", "HOME", "SEARCH", "MENU", "MORE", "ALL", "TOP", "NEW", "LIVE",
+        "MARKET", "RYNEK", "STOCK", "STOCKS", "CRYPTO", "KRYPTO", "SAVE", "EDIT",
+        "PLN", "ZLT", "GBX", "PENCE", "CHANGE", "ZMIANA", "CHART", "WYKRES",
+        "MY", "POSITIONS", "POZYCJE", "INVESTMENTS", "INWESTYCJE", "ACCOUNT", "KONTO",
+        "PERFORMANCE", "BALANCE", "SALDO", "EQUITY", "RESULT", "WYNIK", "RESULTS",
+        "FILTER", "SORT", "VIEW", "DETAILS", "BACK", "INFO", "ALERT", "ALERTS",
+        "WATCHLIST", "DIVIDEND", "DIVIDENDS", "DYWIDENDA", "FEE", "FEES", "SPREAD",
+        "NET", "GROSS", "DAY", "WEEK", "MONTH", "YEAR", "YTD", "MAX", "MIN",
+        "INC", "CORP", "LTD", "PLC", "GRP", "HOLDING", "GROUP", "CLASS", "ADR",
+        "SAXO", "SAXOTRADER", "SAXOINVESTOR", "EXPOSURE", "EKSPOZYCJA", "LICZBA",
+        "QUANTITY", "AMOUNT", "AMT", "XNAS", "XNYS", "ARCX", "XETR", "XWAR",
+        "XLON", "XPAR", "XAMS", "XMIL", "XMCE", "XBRU", "XCSE", "XSTO", "XSWX",
+    )
+
+    private val BROKER_SUFFIXES = listOf(
+        ".US", ".PL", ".DE", ".F", ".WA", ".L", ".PA", ".AS", ".MI", ".MC", ".SW", ".T", ".UK", ".FR"
+    )
+
+    private val SUFFIX_TICKER_REGEX = Regex("""\b([A-Z0-9]{1,6}\.(?:US|PL|DE|F|WA|L|PA|AS|MI|MC|SW|T|UK|FR))\b""")
+    private val PLAIN_TICKER_REGEX = Regex("""\b([A-Z]{2,5}(?:-[A-Z])?)\b""")
+    private val NUMBER_TOKEN_REGEX = Regex("""(?<!\w)(\d{1,3}(?:[ \u00A0]\d{3})*(?:[.,]\d+)?|\d+(?:[.,]\d+)?)(?!\s*%)""")
+    private val SHARE_WORD_REGEX = Regex(
+        """(\d+(?:[ \u00A0]\d{3})*(?:[.,]\d+)?)\s*(?:shares?|shs?|szt\.?|udzia[lł](?:y|[oó]w)?|units?|pcs|akcj[iea]|x)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val PREFIX_VOL_REGEX = Regex(
+        """(?:wol(?:umen)?|vol(?:ume)?|qty|quantity|liczba|ilo[sś][cć]|shares?)\s*[:=]?\s*(\d+(?:[ \u00A0]\d{3})*(?:[.,]\d+)?)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val CURRENCY_VALUE_REGEX = Regex(
+        """(?:(\$|€|£|PLN|USD|EUR|GBP|CHF|DKK|SEK|NOK|z[lł])\s*(\d{1,3}(?:[ \u00A0.,]\d{3})*(?:[.,]\d{1,4})?|\d+(?:[.,]\d{1,4})?)|(\d{1,3}(?:[ \u00A0.,]\d{3})*(?:[.,]\d{1,4})?|\d+(?:[.,]\d{1,4})?)\s*(\$|€|£|PLN|USD|EUR|GBP|CHF|DKK|SEK|NOK|z[lł]))""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun normalizeTicker(raw: String): String {
+        var s = raw.trim().uppercase()
+        if (s.contains(':')) s = s.substringAfter(':')
+        for (suf in BROKER_SUFFIXES) {
+            if (s.endsWith(suf) && s.length > suf.length) {
+                s = s.removeSuffix(suf)
+                break
+            }
+        }
+        return s
+    }
+
+    fun extractTicker(line: String, preferSuffix: Boolean = false): String? {
+        val upper = line.uppercase()
+        val suffixed = SUFFIX_TICKER_REGEX.find(upper)?.groupValues?.get(1)
+        if (suffixed != null) {
+            val base = normalizeTicker(suffixed)
+            if (base.isNotEmpty() && base !in STOP_WORDS) return base
+        }
+        if (preferSuffix && suffixed == null) {
+            // Still allow plain uppercase tickers as fallback if clearly standalone
+        }
+        for (m in PLAIN_TICKER_REGEX.findAll(upper)) {
+            val tok = m.groupValues[1]
+            if (tok in STOP_WORDS) continue
+            if (tok.length < 2 || tok.length > 5) continue
+            // Reject common timestamps or chart ranges like "1M", "5D" (already filtered by A-Z only)
+            // Avoid matching parts of mixed-case words by checking original line casing
+            val origSlice = line.substring(m.range.first, m.range.last + 1)
+            if (origSlice == origSlice.uppercase() && origSlice.any { it.isLetter() }) {
+                return tok
+            }
+        }
+        return null
+    }
+
+    fun parseNumber(raw: String): Double? {
+        var s = raw.trim().replace("\u00A0", "").replace(" ", "")
+        if (s.isEmpty()) return null
+        val lastComma = s.lastIndexOf(',')
+        val lastDot = s.lastIndexOf('.')
+        s = when {
+            lastComma > -1 && lastDot > -1 -> {
+                if (lastComma > lastDot) s.replace(".", "").replace(',', '.')
+                else s.replace(",", "")
+            }
+            lastComma > -1 -> {
+                val fracLen = s.length - lastComma - 1
+                if (fracLen == 3 && s.count { it == ',' } >= 1) s.replace(",", "")
+                else s.replace(',', '.')
+            }
+            else -> s
+        }
+        return s.toDoubleOrNull()
+    }
+
+    fun detectCurrency(text: String, fallback: String = "USD"): String {
+        val u = text.uppercase()
+        return when {
+            "$" in u || "USD" in u -> "USD"
+            "€" in u || "EUR" in u -> "EUR"
+            "£" in u || "GBP" in u -> "GBP"
+            "PLN" in u || "ZŁ" in u || "ZL" in u -> "PLN"
+            "CHF" in u -> "CHF"
+            else -> fallback
+        }
+    }
+
+    data class MoneyMatch(val amount: Double, val currency: String)
+
+    fun extractMoney(line: String): List<MoneyMatch> {
+        val out = mutableListOf<MoneyMatch>()
+        for (m in CURRENCY_VALUE_REGEX.findAll(line)) {
+            val cur1 = m.groupValues[1]
+            val num1 = m.groupValues[2]
+            val num2 = m.groupValues[3]
+            val cur2 = m.groupValues[4]
+            val rawNum = num1.ifEmpty { num2 }
+            val rawCur = cur1.ifEmpty { cur2 }
+            val amt = parseNumber(rawNum) ?: continue
+            if (amt > 0.0) out += MoneyMatch(amt, detectCurrency(rawCur))
+        }
+        return out
+    }
+
+    fun extractShareCountWithLabel(line: String): Double? {
+        SHARE_WORD_REGEX.find(line)?.let { m ->
+            return parseNumber(m.groupValues[1])?.takeIf { it > 0.0 }
+        }
+        PREFIX_VOL_REGEX.find(line)?.let { m ->
+            return parseNumber(m.groupValues[1])?.takeIf { it > 0.0 }
+        }
+        return null
+    }
+
+    fun extractStandaloneShareCandidate(line: String): Double? {
+        if (line.contains('%')) {
+            val cleaned = line.replace(Regex("""[+-]?\d+(?:[.,]\d+)?\s*%"""), " ")
+            return extractStandaloneShareCandidate(cleaned)
+        }
+        // Remove currency tokens so we don't treat prices as share counts
+        val stripped = CURRENCY_VALUE_REGEX.replace(line, " ")
+        for (m in NUMBER_TOKEN_REGEX.findAll(stripped)) {
+            val v = parseNumber(m.groupValues[1]) ?: continue
+            if (v > 0.0 && v < 1_000_000.0) return v
+        }
+        return null
+    }
+
+    fun isNoiseLine(line: String): Boolean {
+        val t = line.trim()
+        if (t.isEmpty()) return true
+        // Keep standalone numbers like "0.5" or "12" (share counts on the line below a ticker!)
+        if (Regex("""^\d+(?:[.,]\d+)?$""").matches(t)) return false
+        if (t.length < 2) return true
+        // Pure percentage / P&L delta line like "+1.42%"
+        if (Regex("""^[+-]?\s*[\$€£]?\s*\d+(?:[.,]\d+)?\s*%$""").matches(t)) return true
+        // Pure clock timestamps, dates, or punctuation dividers (e.g. "09:15", "2026-12-30", "---")
+        if (Regex("""^\d{1,2}:\d{2}(?::\d{2})?$""").matches(t)) return true
+        if (Regex("""^\d{1,4}[/\-.]\d{1,2}[/\-.]\d{1,4}$""").matches(t)) return true
+        if (Regex("""^[:./\-\s]+$""").matches(t)) return true
+        return false
+    }
+
+    fun cleanLines(rawLines: List<String>): List<String> =
+        rawLines.map { it.trim().replace(Regex("""\s+"""), " ") }
+            .filter { !isNoiseLine(it) }
+}
