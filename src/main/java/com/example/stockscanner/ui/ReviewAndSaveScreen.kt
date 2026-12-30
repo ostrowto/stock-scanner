@@ -19,8 +19,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Calculate
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -46,6 +49,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.stockscanner.net.SavedConfirmation
 import com.example.stockscanner.parser.OcrTextUtils
 import com.example.stockscanner.parser.ScanEvent
 import com.example.stockscanner.parser.ScanEventKind
@@ -54,6 +58,7 @@ import com.example.stockscanner.parser.ScannedPosition
 @Composable
 fun ReviewAndSaveScreen(
     positions: List<ScannedPosition>,
+    lockedConfirmations: Map<String, SavedConfirmation>,
     scanEvents: List<ScanEvent>,
     lastRawLines: List<String>,
     selectedBroker: String,
@@ -63,6 +68,7 @@ fun ReviewAndSaveScreen(
     resultBanner: String?,
     isError: Boolean,
     onUpdate: (ScannedPosition) -> Unit,
+    onUnlockPosition: (String) -> Unit,
     onDelete: (String) -> Unit,
     onAddManual: () -> Unit,
     onConvertAllToTickersOnly: () -> Unit,
@@ -76,8 +82,12 @@ fun ReviewAndSaveScreen(
 ) {
     var showRawOcr by remember { mutableStateOf(false) }
     var showEduDialog by remember { mutableStateOf(false) }
+    var pendingUnlockTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     var showLog by remember { mutableStateOf(true) }
     var resetEpoch by remember { mutableStateOf(0) }
+    val unlockedCount = remember(positions, lockedConfirmations) {
+        positions.count { it.id !in lockedConfirmations }
+    }
 
     val symbolCounts = remember(positions) {
         positions.groupingBy { it.symbol.trim().uppercase() }.eachCount()
@@ -101,6 +111,26 @@ fun ReviewAndSaveScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showEduDialog = false }) { Text("Anuluj") }
+            },
+        )
+    }
+
+    val unlockTarget = pendingUnlockTarget
+    if (unlockTarget != null) {
+        AlertDialog(
+            onDismissRequest = { pendingUnlockTarget = null },
+            title = { Text("Odblokować pozycję ${unlockTarget.second}?") },
+            text = {
+                Text("Zapisane wartości w bazie pozostają bez zmian, dopóki nie poprawisz pól i nie wyślesz ich ponownie.")
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onUnlockPosition(unlockTarget.first)
+                    pendingUnlockTarget = null
+                }) { Text("Odblokuj") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingUnlockTarget = null }) { Text("Anuluj") }
             },
         )
     }
@@ -137,7 +167,7 @@ fun ReviewAndSaveScreen(
             }
         }
 
-        if (positions.any { it.shares > 0.0 }) {
+        if (positions.any { it.id !in lockedConfirmations && it.shares > 0.0 }) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(
                     onClick = {
@@ -275,14 +305,22 @@ fun ReviewAndSaveScreen(
             }
 
             items(positions, key = { it.id }) { pos ->
-                val symCount = symbolCounts[pos.symbol.trim().uppercase()] ?: 1
-                EditablePositionCard(
-                    pos = pos,
-                    resetEpoch = resetEpoch,
-                    isDuplicateTicker = symCount > 1,
-                    onUpdate = onUpdate,
-                    onDelete = { onDelete(pos.id) },
-                )
+                val lockInfo = lockedConfirmations[pos.id]
+                if (lockInfo != null) {
+                    LockedSavedPositionCard(
+                        confirmation = lockInfo,
+                        onRequestUnlock = { pendingUnlockTarget = pos.id to lockInfo.matchedSymbol },
+                    )
+                } else {
+                    val symCount = symbolCounts[pos.symbol.trim().uppercase()] ?: 1
+                    EditablePositionCard(
+                        pos = pos,
+                        resetEpoch = resetEpoch,
+                        isDuplicateTicker = symCount > 1,
+                        onUpdate = onUpdate,
+                        onDelete = { onDelete(pos.id) },
+                    )
+                }
             }
 
             if (lastRawLines.isNotEmpty()) {
@@ -353,20 +391,125 @@ fun ReviewAndSaveScreen(
                         onSaveBatch()
                     }
                 },
-                enabled = positions.isNotEmpty() && !isBusy,
+                enabled = unlockedCount > 0 && !isBusy,
                 modifier = Modifier.weight(1f),
             ) {
-                Icon(Icons.Rounded.CloudUpload, contentDescription = null)
+                Icon(
+                    imageVector = if (positions.isNotEmpty() && unlockedCount == 0) Icons.Rounded.Lock else Icons.Rounded.CloudUpload,
+                    contentDescription = null,
+                )
                 Spacer(Modifier.padding(horizontal = 3.dp))
                 Text(
                     text = when {
                         isBusy -> "Wysyłanie..."
-                        isAuthenticated -> "Wyślij do bazy (${positions.size})"
+                        positions.isNotEmpty() && unlockedCount == 0 -> "Zapisane i zablokowane (${positions.size})"
+                        isAuthenticated -> "Wyślij do bazy ($unlockedCount)"
                         else -> "Zaloguj i wyślij"
                     },
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LockedSavedPositionCard(
+    confirmation: SavedConfirmation,
+    onRequestUnlock: () -> Unit,
+) {
+    val actionLabel = when (confirmation.action) {
+        "created" -> "Utworzono"
+        "created_new" -> "Utworzono (nowy symbol)"
+        "created_empty", "created_empty_new" -> "Zapisano nazwę (do uzupełnienia)"
+        "updated" -> "Zaktualizowano"
+        "kept" -> "Zachowano istniejącą ilość"
+        else -> confirmation.action
+    }
+    val sharesTxt = if (confirmation.shares > 0.0) {
+        "${OcrTextUtils.formatExactDecimal(confirmation.shares)} szt."
+    } else {
+        "do uzupełnienia"
+    }
+    val priceTxt = if (confirmation.avgCost > 0.0) {
+        "${OcrTextUtils.formatExactDecimal(confirmation.avgCost)} ${confirmation.currency}"
+    } else {
+        "brak (do uzupełnienia)"
+    }
+    val symbolLabel = if (confirmation.inputSymbol.equals(confirmation.matchedSymbol, ignoreCase = true)) {
+        confirmation.matchedSymbol
+    } else {
+        "${confirmation.inputSymbol} → ${confirmation.matchedSymbol}"
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = SmtGreenBg),
+        border = BorderStroke(1.5.dp, SmtGreen.copy(alpha = 0.65f)),
+        shape = RoundedCornerShape(12.dp),
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Rounded.Lock, contentDescription = null, tint = SmtGreen)
+                    Column {
+                        Text(
+                            text = "$symbolLabel · ${confirmation.broker}",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = SmtInk,
+                        )
+                        Text(
+                            text = "Zapisano na sztywno · $actionLabel" +
+                                if (confirmation.savedAtLabel.isNotBlank()) " (${confirmation.savedAtLabel})" else "",
+                            fontSize = 11.sp,
+                            color = SmtGreen,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                OutlinedButton(
+                    onClick = onRequestUnlock,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Icon(Icons.Rounded.LockOpen, contentDescription = null)
+                    Spacer(Modifier.padding(horizontal = 2.dp))
+                    Text("Odblokuj", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Ilość zapisana", fontSize = 10.5.sp, color = SmtMuted)
+                    Text(sharesTxt, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = SmtInk)
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Śr. cena zapisana", fontSize = 10.5.sp, color = SmtMuted)
+                    Text(priceTxt, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = SmtInk)
+                }
+            }
+
+            when (confirmation.autoTracked) {
+                true -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = SmtGreen)
+                    Text(
+                        text = "Śledzenie kursów na żywo aktywne (auto-aktualizacja)",
+                        fontSize = 11.sp,
+                        color = SmtGreen,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                false -> Text(
+                    text = "⚠ Nowy symbol (manual_scanner) — nie jest jeszcze śledzony automatycznie; podepnij ticker Yahoo/DB w aplikacji głównej.",
+                    fontSize = 11.sp,
+                    color = SmtAmberInk,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                null -> Unit
             }
         }
     }

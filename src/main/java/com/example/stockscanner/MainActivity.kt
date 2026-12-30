@@ -31,6 +31,7 @@ import com.example.stockscanner.net.AuthState
 import com.example.stockscanner.net.BatchImportResult
 import com.example.stockscanner.net.HubApiClient
 import com.example.stockscanner.net.HubInfo
+import com.example.stockscanner.net.SavedConfirmation
 import com.example.stockscanner.parser.BrokerRegistry
 import com.example.stockscanner.parser.OcrTextUtils
 import com.example.stockscanner.parser.ScanEvent
@@ -69,6 +70,7 @@ class MainActivity : ComponentActivity() {
                 var selectedBroker by remember { mutableStateOf(prefs.getString("selected_broker", "XTB") ?: "XTB") }
                 var tickersOnlyMode by remember { mutableStateOf(prefs.getBoolean("tickers_only_mode", true)) }
                 var positions by remember { mutableStateOf<List<ScannedPosition>>(emptyList()) }
+                var lockedConfirmations by remember { mutableStateOf<Map<String, SavedConfirmation>>(emptyMap()) }
                 var previousPositionsSnapshot by remember { mutableStateOf<List<ScannedPosition>?>(null) }
                 var scanEvents by remember { mutableStateOf<List<ScanEvent>>(emptyList()) }
                 var lastBatchEvents by remember { mutableStateOf<List<ScanEvent>>(emptyList()) }
@@ -80,10 +82,25 @@ class MainActivity : ComponentActivity() {
                     scanEvents = (newEvents + scanEvents).take(120)
                 }
 
-                fun handleBatchResult(res: BatchImportResult) {
+                fun handleBatchResult(res: BatchImportResult, sentBatch: List<ScannedPosition>) {
                     val events = mutableListOf<ScanEvent>()
+                    val newLocks = lockedConfirmations.toMutableMap()
+                    res.savedItems.forEach { conf ->
+                        val matchedPos = sentBatch.firstOrNull {
+                            it.id !in newLocks &&
+                                it.symbol.trim().equals(conf.inputSymbol.trim(), ignoreCase = true) &&
+                                it.broker.trim().equals(conf.broker.trim(), ignoreCase = true)
+                        } ?: sentBatch.firstOrNull {
+                            it.id !in newLocks &&
+                                it.symbol.trim().equals(conf.inputSymbol.trim(), ignoreCase = true)
+                        }
+                        if (matchedPos != null) {
+                            newLocks[matchedPos.id] = conf
+                        }
+                    }
+                    lockedConfirmations = newLocks
                     res.savedDetails.forEach { line ->
-                        events += ScanEvent(kind = ScanEventKind.SAVED, title = "Zapisano", detail = line)
+                        events += ScanEvent(kind = ScanEventKind.SAVED, title = "Zapisano i zablokowano", detail = line)
                     }
                     res.unmatchedSymbols.forEach { sym ->
                         events += ScanEvent(
@@ -110,6 +127,7 @@ class MainActivity : ComponentActivity() {
                 fun deletePositionById(id: String) {
                     val removed = positions.firstOrNull { it.id == id }
                     positions = positions.filterNot { it.id == id }
+                    lockedConfirmations = lockedConfirmations - id
                     lastBatchEvents = lastBatchEvents.filterNot { it.positionId == id }
                     if (removed != null) {
                         appendEvents(
@@ -128,6 +146,8 @@ class MainActivity : ComponentActivity() {
                     val prev = previousPositionsSnapshot ?: return
                     val diff = (positions.size - prev.size)
                     positions = prev
+                    val validIds = prev.map { it.id }.toSet()
+                    lockedConfirmations = lockedConfirmations.filterKeys { it in validIds }
                     previousPositionsSnapshot = null
                     lastBatchEvents = listOf(
                         ScanEvent(
@@ -142,6 +162,7 @@ class MainActivity : ComponentActivity() {
                 fun clearAllScanned() {
                     previousPositionsSnapshot = null
                     positions = emptyList()
+                    lockedConfirmations = emptyMap()
                     scanEvents = emptyList()
                     lastBatchEvents = emptyList()
                     reviewMsg = null
@@ -160,15 +181,16 @@ class MainActivity : ComponentActivity() {
                         tab = 2
                         return
                     }
-                    if (positions.isEmpty()) {
-                        Toast.makeText(this@MainActivity, "Lista jest pusta.", Toast.LENGTH_SHORT).show()
+                    val toSend = positions.filterNot { it.id in lockedConfirmations }
+                    if (toSend.isEmpty()) {
+                        Toast.makeText(this@MainActivity, "Wszystkie pozycje są już zapisane i zablokowane.", Toast.LENGTH_SHORT).show()
                         return
                     }
                     if (openReviewAfter) tab = 2
                     scope.launch {
                         isBusy = true
-                        apiClient.savePositionsBatch(positions, selectedBroker)
-                            .onSuccess { res -> handleBatchResult(res) }
+                        apiClient.savePositionsBatch(toSend, selectedBroker)
+                            .onSuccess { res -> handleBatchResult(res, toSend) }
                             .onFailure {
                                 val errTxt = "Błąd wysyłania: ${it.message ?: "brak połączenia"}"
                                 reviewMsg = errTxt
@@ -387,6 +409,7 @@ class MainActivity : ComponentActivity() {
 
                             2 -> ReviewAndSaveScreen(
                                 positions = positions,
+                                lockedConfirmations = lockedConfirmations,
                                 scanEvents = scanEvents,
                                 lastRawLines = lastRawLines,
                                 selectedBroker = selectedBroker,
@@ -396,7 +419,24 @@ class MainActivity : ComponentActivity() {
                                 resultBanner = reviewMsg,
                                 isError = reviewIsErr,
                                 onUpdate = { updated ->
-                                    positions = positions.map { if (it.id == updated.id) updated else it }
+                                    if (updated.id !in lockedConfirmations) {
+                                        positions = positions.map { if (it.id == updated.id) updated else it }
+                                    }
+                                },
+                                onUnlockPosition = { id ->
+                                    val conf = lockedConfirmations[id]
+                                    lockedConfirmations = lockedConfirmations - id
+                                    if (conf != null) {
+                                        appendEvents(
+                                            listOf(
+                                                ScanEvent(
+                                                    kind = ScanEventKind.WARNING,
+                                                    title = "Odblokowano edycję ${conf.matchedSymbol}",
+                                                    detail = "Wymaga ponownego wysłania, aby nadpisać bazę",
+                                                )
+                                            )
+                                        )
+                                    }
                                 },
                                 onDelete = { id -> deletePositionById(id) },
                                 onAddManual = {
@@ -413,7 +453,8 @@ class MainActivity : ComponentActivity() {
                                 onConvertAllToTickersOnly = {
                                     previousPositionsSnapshot = positions
                                     positions = positions.map {
-                                        it.copy(
+                                        if (it.id in lockedConfirmations) it
+                                        else it.copy(
                                             shares = 0.0,
                                             avgCost = 0.0,
                                             marketValue = 0.0,
@@ -425,7 +466,7 @@ class MainActivity : ComponentActivity() {
                                         listOf(
                                             ScanEvent(
                                                 kind = ScanEventKind.UPDATED,
-                                                title = "Wyzerowano liczby (${positions.size})",
+                                                title = "Wyzerowano liczby (niezablokowane)",
                                                 detail = "Gotowe do wysłania samych nazw spółek",
                                             )
                                         )
@@ -437,11 +478,15 @@ class MainActivity : ComponentActivity() {
                                     positions.forEach { p ->
                                         val key = p.symbol.trim().uppercase()
                                         val prev = bestBySym[key]
-                                        if (prev == null || (p.avgCost > 0.0 && prev.avgCost <= 0.0) || p.confidence > prev.confidence) {
+                                        val pLocked = p.id in lockedConfirmations
+                                        val prevLocked = prev != null && prev.id in lockedConfirmations
+                                        if (prev == null || (pLocked && !prevLocked) || (!prevLocked && ((p.avgCost > 0.0 && prev.avgCost <= 0.0) || p.confidence > prev.confidence))) {
                                             bestBySym[key] = p
                                         }
                                     }
                                     positions = bestBySym.values.toList()
+                                    val validIds = positions.map { it.id }.toSet()
+                                    lockedConfirmations = lockedConfirmations.filterKeys { it in validIds }
                                     val removed = before - positions.size
                                     if (removed > 0) {
                                         appendEvents(
@@ -460,12 +505,14 @@ class MainActivity : ComponentActivity() {
                                 onClearAll = { clearAllScanned() },
                                 onGoToHub = { tab = 0 },
                                 onAcceptEduAndSave = {
+                                    val toSend = positions.filterNot { it.id in lockedConfirmations }
+                                    if (toSend.isEmpty()) return@ReviewAndSaveScreen
                                     scope.launch {
                                         isBusy = true
                                         apiClient.ackEdu().onSuccess {
                                             apiClient.fetchAuthMe().onSuccess { st -> authState = st }
-                                            apiClient.savePositionsBatch(positions, selectedBroker)
-                                                .onSuccess { res -> handleBatchResult(res) }
+                                            apiClient.savePositionsBatch(toSend, selectedBroker)
+                                                .onSuccess { res -> handleBatchResult(res, toSend) }
                                                 .onFailure {
                                                     reviewMsg = it.message
                                                     reviewIsErr = true

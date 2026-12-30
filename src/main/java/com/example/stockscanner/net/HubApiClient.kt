@@ -41,9 +41,22 @@ data class AuthState(
     val profiles: List<ProfileSlot>,
 )
 
+data class SavedConfirmation(
+    val inputSymbol: String,
+    val matchedSymbol: String,
+    val broker: String,
+    val shares: Double,
+    val avgCost: Double,
+    val currency: String,
+    val action: String,
+    val autoTracked: Boolean?,
+    val savedAtLabel: String = "",
+)
+
 data class BatchImportResult(
     val savedCount: Int,
     val savedDetails: List<String>,
+    val savedItems: List<SavedConfirmation>,
     val unmatchedSymbols: List<String>,
     val errorMessages: List<String>,
     val rawMessage: String,
@@ -197,20 +210,38 @@ class HubApiClient(initialBaseUrl: String = DEFAULT_BASE_URL) {
                 val savedArr = obj.optJSONArray("saved") ?: JSONArray()
                 val unmatchedArr = obj.optJSONArray("unmatched") ?: JSONArray()
                 val errArr = obj.optJSONArray("errors") ?: JSONArray()
-                val savedDetails = (0 until savedArr.length()).map {
+                val savedItems = (0 until savedArr.length()).map {
                     val s = savedArr.getJSONObject(it)
                     val inp = s.optString("input_symbol")
                     val matched = s.optString("matched_symbol")
-                    val action = s.optString("action", "saved")
-                    val sh = s.optDouble("shares", 0.0)
-                    val sharesTxt = if (sh <= 0.0) "do uzupełnienia" else "${OcrTextUtils.formatExactDecimal(sh)} szt."
                     val broker = s.optString("broker")
-                    if (action == "kept") {
-                        "$matched (już w bazie — zachowano ilość, $broker)"
-                    } else if (inp.equals(matched, ignoreCase = true)) {
-                        "$matched ($sharesTxt, $broker) → $action"
+                    val sh = s.optDouble("shares", 0.0)
+                    val avg = s.optDouble("avg_cost", 0.0)
+                    val cur = s.optString("currency", "USD")
+                    val action = s.optString("action", "saved")
+                    val tracked = if (s.has("auto_tracked") && !s.isNull("auto_tracked")) s.optBoolean("auto_tracked") else null
+                    val nowLabel = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
+                    SavedConfirmation(
+                        inputSymbol = inp,
+                        matchedSymbol = matched,
+                        broker = broker,
+                        shares = sh,
+                        avgCost = avg,
+                        currency = cur,
+                        action = action,
+                        autoTracked = tracked,
+                        savedAtLabel = nowLabel,
+                    )
+                }
+                val savedDetails = savedItems.map { s ->
+                    val sharesTxt = if (s.shares <= 0.0) "do uzupełnienia" else "${OcrTextUtils.formatExactDecimal(s.shares)} szt."
+                    val priceTxt = if (s.avgCost > 0.0) " @ ${OcrTextUtils.formatExactDecimal(s.avgCost)} ${s.currency}" else ""
+                    if (s.action == "kept") {
+                        "${s.matchedSymbol} (już w bazie — zachowano ilość, ${s.broker})"
+                    } else if (s.inputSymbol.equals(s.matchedSymbol, ignoreCase = true)) {
+                        "${s.matchedSymbol} ($sharesTxt$priceTxt, ${s.broker}) → ${s.action}"
                     } else {
-                        "$inp → $matched ($sharesTxt, $broker) → $action"
+                        "${s.inputSymbol} → ${s.matchedSymbol} ($sharesTxt$priceTxt, ${s.broker}) → ${s.action}"
                     }
                 }
                 val unmatched = (0 until unmatchedArr.length()).map {
@@ -223,6 +254,7 @@ class HubApiClient(initialBaseUrl: String = DEFAULT_BASE_URL) {
                 BatchImportResult(
                     savedCount = savedArr.length(),
                     savedDetails = savedDetails,
+                    savedItems = savedItems,
                     unmatchedSymbols = unmatched,
                     errorMessages = errs,
                     rawMessage = "Zapisano: ${savedArr.length()}, niedopasowanych: ${unmatched.size}, błędów: ${errs.size}.",
