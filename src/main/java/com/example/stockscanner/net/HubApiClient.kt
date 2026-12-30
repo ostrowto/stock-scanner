@@ -184,6 +184,53 @@ class HubApiClient(initialBaseUrl: String = DEFAULT_BASE_URL) {
         }
     }
 
+    suspend fun fetchPortfolioPositions(): Result<List<Pair<ScannedPosition, SavedConfirmation>>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val (code, body) = request("GET", "/api/investor/portfolio")
+                val obj = JSONObject(body.ifBlank { "{}" })
+                if (code !in 200..299) error(obj.optString("error", "HTTP $code"))
+                val arr = obj.optJSONArray("positions") ?: JSONArray()
+                val out = mutableListOf<Pair<ScannedPosition, SavedConfirmation>>()
+                for (i in 0 until arr.length()) {
+                    val p = arr.getJSONObject(i)
+                    val sym = p.optString("symbol").trim().uppercase()
+                    val broker = p.optString("broker", "OTHER").trim().uppercase()
+                    val shares = p.optDouble("shares", 0.0)
+                    val avg = p.optDouble("avg_cost", 0.0)
+                    val cur = p.optString("currency", "USD").trim().uppercase()
+                    val notes = p.optString("notes", "")
+                    val autoTracked = if (p.has("auto_tracked") && !p.isNull("auto_tracked")) p.optBoolean("auto_tracked") else null
+                    val rawTs = p.optString("updated_at", "")
+                    val savedAtLabel = if (rawTs.length >= 16 && rawTs.contains('T')) rawTs.substring(11, 16) + " UTC" else ""
+                    val posId = "server_${p.optInt("id", i)}"
+                    val pos = ScannedPosition(
+                        id = posId,
+                        symbol = sym,
+                        shares = shares,
+                        avgCost = avg,
+                        currency = cur,
+                        broker = broker,
+                        rawSnippet = "Z bazy (zapisana pozycja)",
+                        notes = notes,
+                    )
+                    val conf = SavedConfirmation(
+                        inputSymbol = sym,
+                        matchedSymbol = sym,
+                        broker = broker,
+                        shares = shares,
+                        avgCost = avg,
+                        currency = cur,
+                        action = "saved",
+                        autoTracked = autoTracked,
+                        savedAtLabel = savedAtLabel,
+                    )
+                    out += pos to conf
+                }
+                out
+            }
+        }
+
     suspend fun savePositionsBatch(positions: List<ScannedPosition>, defaultBroker: String): Result<BatchImportResult> =
         withContext(Dispatchers.IO) {
             runCatching {

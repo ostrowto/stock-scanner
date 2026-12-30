@@ -202,6 +202,24 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                suspend fun syncSavedPortfolioLocked() {
+                    apiClient.fetchPortfolioPositions().onSuccess { serverItems ->
+                        val unlockedLocal = positions.filterNot { it.id in lockedConfirmations }
+                        val unlockedKeys = unlockedLocal.map { "${it.symbol.trim().uppercase()}|${it.broker.trim().uppercase()}" }.toSet()
+                        val merged = mutableListOf<ScannedPosition>()
+                        val newLocks = mutableMapOf<String, SavedConfirmation>()
+                        serverItems.forEach { (pos, conf) ->
+                            val key = "${conf.matchedSymbol.trim().uppercase()}|${conf.broker.trim().uppercase()}"
+                            if (key !in unlockedKeys) {
+                                merged += pos
+                                newLocks[pos.id] = conf
+                            }
+                        }
+                        positions = merged + unlockedLocal
+                        lockedConfirmations = newLocks
+                    }
+                }
+
                 fun refreshServer(targetUrl: String) {
                     scope.launch {
                         isBusy = true
@@ -221,6 +239,9 @@ class MainActivity : ComponentActivity() {
                                 authState = it
                                 hubMsg = "Połączono z ${infoRes.getOrNull()?.service} ${infoRes.getOrNull()?.appVersion}"
                                 hubIsErr = false
+                                if (it.authenticated) {
+                                    syncSavedPortfolioLocked()
+                                }
                             }
                         }
                         isBusy = false
@@ -283,10 +304,11 @@ class MainActivity : ComponentActivity() {
                                                 lastIdentifier = identifier
                                                 prefs.edit().putString("last_profile_identifier", identifier).apply()
                                                 apiClient.fetchAuthMe().onSuccess { st -> authState = st }
+                                                syncSavedPortfolioLocked()
                                                 val who = if (it.email.isNotBlank()) "${it.displayName} (${it.email})" else it.displayName
                                                 hubMsg = "Zalogowano: $who"
                                                 hubIsErr = false
-                                                tab = 1
+                                                tab = 2
                                             }
                                             .onFailure {
                                                 hubMsg = it.message ?: "Błąd logowania"
@@ -300,6 +322,8 @@ class MainActivity : ComponentActivity() {
                                         isBusy = true
                                         apiClient.logout()
                                         apiClient.fetchAuthMe().onSuccess { authState = it }
+                                        positions = positions.filterNot { it.id.startsWith("server_") }
+                                        lockedConfirmations = lockedConfirmations.filterKeys { !it.startsWith("server_") }
                                         hubMsg = "Wylogowano."
                                         hubIsErr = false
                                         isBusy = false
