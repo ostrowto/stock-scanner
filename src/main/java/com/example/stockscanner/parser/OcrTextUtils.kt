@@ -178,13 +178,56 @@ object OcrTextUtils {
      * Reconstruct visual horizontal rows from ML Kit bounding boxes so multi-column broker cards
      * (e.g. XTB: Wolumen | Wartość rynkowa | Zysk netto) stay on the same logical line while
      * preserving column boundaries with " | " so adjacent numbers never merge into thousands!
+     * Also detects sideways (90°-rotated) donor phone text and groups along the orthogonal axis.
      */
     fun groupIntoRows(boxes: List<OcrLineBox>): List<String> {
         val valid = boxes.filter { it.text.isNotBlank() }
         if (valid.isEmpty()) return emptyList()
 
+        val hasWidths = valid.any { it.right > it.left }
         val sortedHeights = valid.map { it.height }.sorted()
         val medianH = sortedHeights[sortedHeights.size / 2]
+
+        val isSideways = if (hasWidths) {
+            val sample = valid.filter { it.text.trim().length >= 3 }.ifEmpty { valid }
+            val sHeights = sample.map { it.height }.sorted()
+            val sWidths = sample.map { (it.right - it.left).coerceAtLeast(1) }.sorted()
+            val sMedianH = sHeights[sHeights.size / 2]
+            val sMedianW = sWidths[sWidths.size / 2]
+            sMedianW < (sMedianH * 0.7) && sMedianH > 20
+        } else {
+            false
+        }
+
+        if (isSideways) {
+            val sortedWidths = valid.map { (it.right - it.left).coerceAtLeast(1) }.sorted()
+            val medianW = sortedWidths[sortedWidths.size / 2]
+            val colTol = (medianW * 0.65).toInt().coerceAtLeast(10)
+            val gapThreshold = (medianW * 0.9).toInt().coerceAtLeast(18)
+
+            val cols = mutableListOf<MutableList<OcrLineBox>>()
+            for (item in valid.sortedBy { (it.left + it.right) / 2 }) {
+                val cx = (item.left + item.right) / 2
+                val matchCol = cols.lastOrNull { col ->
+                    val colCenter = col.sumOf { (it.left + it.right) / 2 } / col.size
+                    kotlin.math.abs(cx - colCenter) <= colTol
+                }
+                if (matchCol != null) matchCol += item else cols += mutableListOf(item)
+            }
+            return cols.map { col ->
+                val ordered = col.sortedBy { it.top }
+                val sb = StringBuilder()
+                ordered.forEachIndexed { idx, box ->
+                    if (idx > 0) {
+                        val gap = box.top - ordered[idx - 1].bottom
+                        sb.append(if (gap >= gapThreshold) " | " else " ")
+                    }
+                    sb.append(box.text.trim())
+                }
+                sb.toString()
+            }
+        }
+
         val rowTolerance = (medianH * 0.65).toInt().coerceAtLeast(10)
         val columnGapThreshold = (medianH * 0.9).toInt().coerceAtLeast(18)
 

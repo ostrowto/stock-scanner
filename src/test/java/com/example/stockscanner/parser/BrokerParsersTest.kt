@@ -279,4 +279,23 @@ class BrokerParsersTest {
         assertEquals(180.0, cdr.avgCost, 1e-6)
         assertEquals("PLN", cdr.currency)
     }
+
+    @Test
+    fun groupIntoRows_handlesSidewaysRotatedDonorScreen() {
+        // Simulated 90-degree rotated bounding boxes (narrow width, tall height)
+        val boxes = listOf(
+            OcrTextUtils.OcrLineBox("AAPL.US", left = 100, top = 20, bottom = 220, right = 135),
+            OcrTextUtils.OcrLineBox("1.5000", left = 102, top = 300, bottom = 460, right = 136),
+            OcrTextUtils.OcrLineBox("330.00 USD", left = 100, top = 560, bottom = 800, right = 135),
+            OcrTextUtils.OcrLineBox("+30.00 USD", left = 101, top = 880, bottom = 1100, right = 136),
+        )
+        val rows = OcrTextUtils.groupIntoRows(boxes)
+        assertEquals(1, rows.size)
+        val parsed = BrokerRegistry.parseWith("XTB", rows)
+        assertEquals(1, parsed.size)
+        assertEquals("AAPL", parsed[0].symbol)
+        assertEquals(1.5, parsed[0].shares, 1e-12)
+        // (330 - 30) / 1.5 = 200.0
+        assertEquals(200.0, parsed[0].avgCost, 1e-6)
+    }
 }
