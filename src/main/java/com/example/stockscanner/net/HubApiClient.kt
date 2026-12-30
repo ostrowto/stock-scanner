@@ -29,6 +29,7 @@ data class HubInfo(
 data class ProfileSlot(
     val slotNo: Int,
     val displayName: String,
+    val email: String = "",
     val isMaster: Boolean,
     val pinConfigured: Boolean,
     val eduAck: Boolean,
@@ -129,7 +130,7 @@ class HubApiClient(initialBaseUrl: String = DEFAULT_BASE_URL) {
 
     suspend fun fetchAuthMe(): Result<AuthState> = withContext(Dispatchers.IO) {
         runCatching {
-            val (code, body) = request("GET", "/api/auth/me")
+            val (code, body) = request("GET", "/api/auth/me?minimal=1")
             if (code !in 200..299) error("HTTP $code")
             val obj = JSONObject(body)
             val arr = obj.optJSONArray("profiles") ?: JSONArray()
@@ -143,9 +144,9 @@ class HubApiClient(initialBaseUrl: String = DEFAULT_BASE_URL) {
         }
     }
 
-    suspend fun login(slotNo: Int, pin: String): Result<ProfileSlot> = withContext(Dispatchers.IO) {
+    suspend fun login(identifier: String, pin: String): Result<ProfileSlot> = withContext(Dispatchers.IO) {
         runCatching {
-            val payload = JSONObject().put("slot_no", slotNo).put("pin", pin.trim())
+            val payload = JSONObject().put("identifier", identifier.trim()).put("pin", pin.trim())
             val (code, body) = request("POST", "/api/auth/login", payload)
             val obj = JSONObject(body.ifBlank { "{}" })
             if (code !in 200..299) error(obj.optString("error", "Błąd logowania (HTTP $code)"))
@@ -232,6 +233,7 @@ class HubApiClient(initialBaseUrl: String = DEFAULT_BASE_URL) {
     private fun parseProfile(obj: JSONObject) = ProfileSlot(
         slotNo = obj.optInt("slot_no", 1),
         displayName = obj.optString("display_name", "Profil"),
+        email = obj.optString("email", ""),
         isMaster = obj.optBoolean("is_master", false),
         pinConfigured = obj.optBoolean("pin_configured", false),
         eduAck = obj.optBoolean("edu_ack", false),

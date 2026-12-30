@@ -59,6 +59,7 @@ class MainActivity : ComponentActivity() {
                 val scope = rememberCoroutineScope()
                 var tab by remember { mutableIntStateOf(0) } // 0 = Hub/Profil, 1 = Skaner, 2 = Lista
                 var serverUrl by remember { mutableStateOf(apiClient.baseUrl) }
+                var lastIdentifier by remember { mutableStateOf(prefs.getString("last_profile_identifier", "") ?: "") }
                 var hubInfo by remember { mutableStateOf<HubInfo?>(null) }
                 var authState by remember { mutableStateOf<AuthState?>(null) }
                 var isBusy by remember { mutableStateOf(false) }
@@ -245,19 +246,23 @@ class MainActivity : ComponentActivity() {
                         when (tab) {
                             0 -> HubProfileScreen(
                                 serverUrl = serverUrl,
+                                lastIdentifier = lastIdentifier,
                                 hubInfo = hubInfo,
                                 authState = authState,
                                 isBusy = isBusy,
                                 statusMessage = hubMsg,
                                 isError = hubIsErr,
                                 onConnect = { refreshServer(it) },
-                                onLogin = { slotNo, pin ->
+                                onLogin = { identifier, pin ->
                                     scope.launch {
                                         isBusy = true
-                                        apiClient.login(slotNo, pin)
+                                        apiClient.login(identifier, pin)
                                             .onSuccess {
+                                                lastIdentifier = identifier
+                                                prefs.edit().putString("last_profile_identifier", identifier).apply()
                                                 apiClient.fetchAuthMe().onSuccess { st -> authState = st }
-                                                hubMsg = "Odblokowano profil #$slotNo (${it.displayName})"
+                                                val who = if (it.email.isNotBlank()) "${it.displayName} (${it.email})" else it.displayName
+                                                hubMsg = "Zalogowano: $who"
                                                 hubIsErr = false
                                                 tab = 1
                                             }

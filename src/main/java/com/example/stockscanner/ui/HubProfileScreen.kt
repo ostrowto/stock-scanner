@@ -1,7 +1,6 @@
 package com.example.stockscanner.ui
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
@@ -31,7 +31,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -48,18 +47,19 @@ import com.example.stockscanner.net.HubInfo
 @Composable
 fun HubProfileScreen(
     serverUrl: String,
+    lastIdentifier: String,
     hubInfo: HubInfo?,
     authState: AuthState?,
     isBusy: Boolean,
     statusMessage: String?,
     isError: Boolean,
     onConnect: (String) -> Unit,
-    onLogin: (Int, String) -> Unit,
+    onLogin: (String, String) -> Unit,
     onLogout: () -> Unit,
     onOpenScanner: () -> Unit,
 ) {
     var urlInput by remember(serverUrl) { mutableStateOf(serverUrl) }
-    var selectedSlot by remember { mutableIntStateOf(1) }
+    var identifierInput by remember(lastIdentifier) { mutableStateOf(lastIdentifier) }
     var pinInput by remember { mutableStateOf("") }
 
     Column(
@@ -173,12 +173,30 @@ fun HubProfileScreen(
                 shape = RoundedCornerShape(14.dp),
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Zalogowano: #${active.slotNo} ${active.displayName}" + if (active.isMaster) " (Master)" else "",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        color = SmtInk,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AccountCircle,
+                            contentDescription = null,
+                            tint = SmtGreen,
+                        )
+                        Column {
+                            Text(
+                                text = "Zalogowano: ${active.displayName}" + if (active.isMaster) " (Master)" else "",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp,
+                                color = SmtInk,
+                            )
+                            Text(
+                                text = if (active.email.isNotBlank()) "E-mail: ${active.email} · Profil #${active.slotNo}"
+                                else "Brak przypisanego e-maila · Profil #${active.slotNo}",
+                                fontSize = 12.sp,
+                                color = SmtMuted,
+                            )
+                        }
+                    }
                     Text(
                         text = if (active.eduAck) "Zastrzeżenie edukacyjne zaakceptowane — możesz zapisywać skany."
                         else "Przy zapisie pierwszej pozycji aplikacja poprosi o akceptację zastrzeżenia edukacyjnego.",
@@ -192,72 +210,54 @@ fun HubProfileScreen(
                     }
                 }
             }
-        } else if (authState != null && authState.profiles.isNotEmpty()) {
-            // Slot Selector + PIN Login
+        } else if (hubInfo != null) {
+            // Private Login by Profile Name or Email (never exposes other users' profiles)
             Card(
                 colors = CardDefaults.cardColors(containerColor = SmtCard),
                 border = BorderStroke(1.dp, SmtLine),
                 shape = RoundedCornerShape(14.dp),
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Zaloguj profil inwestora (Slot 1–10)", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = SmtInk)
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Logowanie do profilu",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        color = SmtInk,
+                    )
+                    Text(
+                        text = "Wpisz nazwę swojego profilu lub adres e-mail oraz PIN. Lista pozostałych profili jest ukryta.",
+                        fontSize = 12.sp,
+                        color = SmtMuted,
+                    )
 
-                    authState.profiles.chunked(2).forEach { pair ->
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            pair.forEach { slot ->
-                                val isSelected = selectedSlot == slot.slotNo
-                                Surface(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clickable { selectedSlot = slot.slotNo },
-                                    color = if (isSelected) SmtAmberBg else SmtSoft,
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(if (isSelected) 2.dp else 1.dp, if (isSelected) SmtAccent else SmtLine),
-                                ) {
-                                    Column(modifier = Modifier.padding(9.dp)) {
-                                        Text(
-                                            text = "#${slot.slotNo} ${if (slot.isMaster) "Master" else "Profil"}",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = SmtMuted,
-                                        )
-                                        Text(
-                                            text = slot.displayName,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = SmtInk,
-                                            maxLines = 1,
-                                        )
-                                        Text(
-                                            text = if (slot.pinConfigured) "PIN ustawiony" else "Brak PIN-u",
-                                            fontSize = 10.sp,
-                                            color = if (slot.pinConfigured) SmtGreen else SmtAmberInk,
-                                        )
-                                    }
-                                }
-                            }
-                            if (pair.size == 1) Spacer(Modifier.weight(1f))
-                        }
-                    }
+                    OutlinedTextField(
+                        value = identifierInput,
+                        onValueChange = { identifierInput = it },
+                        label = { Text("Nazwa profilu lub e-mail") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
 
                     OutlinedTextField(
                         value = pinInput,
                         onValueChange = { if (it.length <= 12) pinInput = it.filter(Char::isDigit) },
-                        label = { Text("PIN dla slotu #$selectedSlot") },
+                        label = { Text("PIN") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                         modifier = Modifier.fillMaxWidth(),
                     )
+
                     Button(
                         onClick = {
-                            onLogin(selectedSlot, pinInput)
+                            onLogin(identifierInput.trim(), pinInput)
                             pinInput = ""
                         },
-                        enabled = !isBusy && pinInput.length >= 4,
+                        enabled = !isBusy && identifierInput.isNotBlank() && pinInput.length >= 4,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Odblokuj profil #$selectedSlot", fontWeight = FontWeight.Bold)
+                        Text("Zaloguj się", fontWeight = FontWeight.Bold)
                     }
                 }
             }
