@@ -48,13 +48,22 @@ Wykorzystywane endpointy:
 4. **Skanuj:** w zakładce **Skaner** wybierz brokera, wyceluj w drugi telefon (pomaga latarka) i kliknij **Skanuj**. Możesz przewijać listę i doskanować kolejne ekrany — duplikaty (`ticker + broker`) łączą się automatycznie. Screenshot z galerii wczytasz przyciskiem **Zrzut**.
 5. **Sprawdź i zapisz:** po każdym skanie aplikacja wyświetla **kolorowy raport każdej odczytanej pozycji** (zielony = dodano, bursztynowy = duplikat / ostrzeżenie / 0 pozycji z podglądem 3 linii OCR, czerwony = błąd). W zakładce **Pozycje** znajdziesz **Dziennik skanowania i zapisu** z godziną i statusem każdej pozycji z serwera, automatyczne **wykrywanie duplikatów tickerów** z przyciskiem **Usuń duplikaty** oraz pasek logowania. Popraw ewentualne liczby i kliknij **Zapisz do bazy** (przy pierwszym zapisie zaakceptuj zastrzeżenie edukacyjne). **Prywatność:** zeskanowana lista i dziennik działają wyłącznie lokalnie w pamięci aplikacji — nic nie trafia na GitHuba ani do logów.
 
-## 6. Jak zdobyć gotowe paczki i APK?
+## 6. Tabela testów (Windows · Samsung · Nothing · GitHub CI)
+
+| Platforma / Urządzenie | Środowisko | Zakres testów | Status | Uwagi |
+| --- | --- | --- | :---: | --- |
+| **Windows (host PC)** | Windows · Python 3.13 · MySQL 8 | Backend Hub API v1 (`/api/v1/hub/*`, `/api/investor/positions/batch`), `smoke_test.py` | ✅ OK | Automatyczna aktualizacja pozycji do live Yahoo |
+| **Samsung Galaxy S20 FE** (`SM-G781B`) | Android 13 (API 33) | Build & install APK (`8321e66`), OCR kamerą, logowanie i karty potwierdzenia | ✅ OK | Stabilne skanowanie i zapis |
+| **Nothing Phone (2a)** (`A142`) | Android (ADB `00060141T001506`) | Build & install APK (`e0b4ffa`) + `:stockscanner:testDebugUnitTest` (14/14) | ✅ OK | Logowanie po nazwie/e-mailu, sync zapisanych pozycji, przecinek i kropka |
+| **GitHub Actions CI** | Ubuntu Latest · `mysql:8.0` | Testy integracyjne backendu (`stock-market-tracker`) | ✅ OK | Uruchamiane przy każdym push/PR |
+
+## 7. Jak zdobyć gotowe paczki i APK?
 
 Repozytoria GitHub **nie zawierają** prywatnych plików `.env`, haseł, baz danych ani gotowych binarek (`.exe` / `.apk`).
 
 - **Aby otrzymać gotową paczkę testową serwera lub plik `StockScanner.apk`, napisz bezpośrednio do autora projektu (`ostrowto`).**
 - Programiści mogą pobrać pełny kod źródłowy obu repozytoriów (licencja **MIT**) i zbudować aplikacje samodzielnie w Android Studio oraz przez `start.bat` / Docker.
 
-## 7. Zastrzeżenie
+## 8. Zastrzeżenie
 
 Oba projekty służą wyłącznie celom **edukacyjnym i prywatnemu śledzeniu portfela**. Nie stanowią doradztwa inwestycyjnego ani oficjalnego produktu wymienionych brokerów (nazwy Revolut, Trading 212, XTB, Saxo Bank użyto wyłącznie informacyjnie).
