@@ -4,14 +4,14 @@ package com.example.stockscanner.parser
  * Parser tuned for XTB / xStation mobile layouts (Polish & English).
  * Handles:
  *  - Standard & OCR-misread suffixes: "AAPL.US", "CDR.PL", "SXR8.DE", "MSFT,US", "SAP·DE", "TSLA US"
- *  - Both 1-row spatially-grouped cards and 3–5 line stacked cards
- *  - Polish & English labels: "BUY 1.5", "KUPNO 2", "Wolumen: 5", "Wol. 0,75", "12 szt.", "0.58 akcji"
- *  - Two-pass extraction so P&L deltas (+45,10 PLN / +4,2%) never override real share counts
+ *  - 3-column XTB layout: Wolumen | Wartość rynkowa | Zysk netto (header row or inline " | " cells)
+ *  - Exact decimal dots/commas (e.g. "0.1250", "1.2500", "268.75", "+12.50") without merging adjacent columns
+ *  - Exact per-share avgCost = (marketValue - netProfit) / shares when open price is not shown directly
  */
 class XtbParser : BrokerParser {
     override val brokerCode = "XTB"
     override val displayName = "XTB"
-    override val shortHint = "np. AAPL.US · Wol. 5 · CDR.PL · SXR8.DE"
+    override val shortHint = "np. AAPL.US · Wolumen · Wartość rynkowa · Zysk"
 
     private val suffixes = "US|PL|DE|UK|FR|ES|IT|NL|CH|DK|SE|NO|FI|BE|PT|IE|AT|CZ|HU|RO|HK|EU|LU"
     private val xtbTickerRegex = Regex(
@@ -28,6 +28,18 @@ class XtbParser : BrokerParser {
         """(?:open(?:\s*price)?|cena\s*otw\.?|[śs]r\.?\s*cena|avg(?:\s*price)?)\s*[:=]?\s*(\d+(?:[ \u00A0]\d{3})*(?:[.,]\d+)?)""",
         RegexOption.IGNORE_CASE,
     )
+    private val headerLineRegex = Regex(
+        """(?:wol(?:umen)?|vol(?:ume)?|warto[śs][ćc]\s*rynk|market\s*value|zysk\s*netto|net\s*profit)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val signedDeltaRegex = Regex(
+        """^\s*([+-]\s*\d+(?:[ \u00A0]\d{3})*(?:[.,]\d+)?)(?:\s*(?:USD|EUR|GBP|PLN|CHF|DKK|SEK|NOK|z[lł]|\$|€|£))?(?:\s*\(.*\))?\s*$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val pureCellNumberRegex = Regex(
+        """^\s*([+-]?)\s*(\d+(?:[ \u00A0]\d{3})*(?:[.,]\d+)?)(?:\s*(USD|EUR|GBP|PLN|CHF|DKK|SEK|NOK|z[lł]|\$|€|£))?\s*$""",
+        RegexOption.IGNORE_CASE,
+    )
     private val pnlDeltaLineRegex = Regex("""^\s*[+-]\s*\d""")
 
     private val stopBaseTickers = setOf(
@@ -39,20 +51,15 @@ class XtbParser : BrokerParser {
 
     private fun extractXtbSuffixedTicker(line: String): Pair<String, String>? {
         val upper = line.uppercase()
-        // Prefer exact dotted ticker first (e.g. "AAPL.US", "SXR8.DE")
         xtbStrictDotRegex.find(upper)?.let { m ->
             val base = m.groupValues[1]
             val suf = m.groupValues[2]
-            if (base.isNotEmpty() && base !in stopBaseTickers) {
-                return base to suf
-            }
+            if (base.isNotEmpty() && base !in stopBaseTickers) return base to suf
         }
-        // Fallback: OCR turned "." into ",", "·", "•", or space
         for (m in xtbTickerRegex.findAll(upper)) {
             val base = m.groupValues[1]
             val suf = m.groupValues[2]
             if (base.length < 2 || base in stopBaseTickers) continue
-            // Ensure the base token itself was uppercase in original line (avoids matching "in US" / "to DE")
             val origBase = line.substring(m.range.first, m.range.first + base.length)
             if (origBase == origBase.uppercase() && origBase.any { it.isLetter() }) {
                 return base to suf
@@ -73,11 +80,39 @@ class XtbParser : BrokerParser {
         else -> OcrTextUtils.detectCurrency(line, fallback = "USD")
     }
 
+    private data class CellValue(
+        val value: Double,
+        val isSigned: Boolean,
+        val currency: String?,
+        val raw: String,
+    )
+
+    private fun extractCellValues(line: String): List<CellValue> {
+        val cells = line.split('|').map { it.trim() }.filter { it.isNotEmpty() }
+        val out = mutableListOf<CellValue>()
+        for (cell in cells) {
+            if (cell.contains('%')) continue
+            val cleanedCell = xtbTickerRegex.replace(cell.uppercase(), " ").trim()
+            if (cleanedCell.isEmpty()) continue
+            pureCellNumberRegex.matchEntire(cleanedCell)?.let { m ->
+                val sign = m.groupValues[1]
+                val numRaw = m.groupValues[2]
+                val curRaw = m.groupValues[3]
+                val parsed = OcrTextUtils.parseShareNumber(numRaw) ?: return@let
+                val signedVal = if (sign == "-") -parsed else parsed
+                val cur = if (curRaw.isNotBlank()) OcrTextUtils.detectCurrency(curRaw) else null
+                out += CellValue(value = signedVal, isSigned = sign.isNotEmpty(), currency = cur, raw = cell)
+            }
+        }
+        return out
+    }
+
     override fun detectScore(lines: List<String>): Int {
         val joined = lines.joinToString(" ").uppercase()
         var score = 0
         if ("XTB" in joined || "XSTATION" in joined) score += 6
         if ("WOLUMEN" in joined || "WOL." in joined || "CENA OTW" in joined || "KUPNO" in joined) score += 3
+        if ("WARTOŚĆ RYNKOWA" in joined || "WARTOSC RYNKOWA" in joined || "ZYSK NETTO" in joined) score += 4
         score += lines.count { extractXtbSuffixedTicker(it) != null }.coerceAtMost(4) * 2
         return score
     }
@@ -102,17 +137,20 @@ class XtbParser : BrokerParser {
                 continue
             }
 
-            // Collect card window: current line + up to 4 following lines, stopping at the next ticker
+            // Collect card window: current line + up to 5 following lines, stopping at the next ticker
             val cardLines = mutableListOf(line)
             var nextIdx = i + 1
-            while (nextIdx < cleaned.size && cardLines.size < 5) {
+            while (nextIdx < cleaned.size && cardLines.size < 6) {
                 val nxt = cleaned[nextIdx]
                 val nxtXtb = extractXtbSuffixedTicker(nxt)
                 val isNextCard = when {
                     nxtXtb != null && nxtXtb.first != ticker -> true
                     !hasAnySuffixed -> {
                         val plain = OcrTextUtils.extractTicker(nxt)
-                        plain != null && plain != ticker && !nxt.contains("szt", ignoreCase = true) && !nxt.contains("akcj", ignoreCase = true)
+                        plain != null && plain != ticker &&
+                            !nxt.contains("szt", ignoreCase = true) &&
+                            !nxt.contains("akcj", ignoreCase = true) &&
+                            !headerLineRegex.containsMatchIn(nxt)
                     }
                     else -> false
                 }
@@ -121,68 +159,118 @@ class XtbParser : BrokerParser {
                 nextIdx++
             }
 
-            // Pass 1: explicitly labeled share count across the entire card
+            val allText = cardLines.joinToString(" ")
             var shares: Double? = null
+            var marketValue: Double? = null
+            var netProfit: Double? = null
+            var explicitOpenPrice: Double? = null
+            var currency = defaultCurrencyForSuffix(xtbPair?.second, allText)
             var snippet = line
+
+            // 1. Check explicit 3-column XTB row(s): Wolumen | Wartość rynkowa | Zysk netto
+            val rowCells = cardLines
+                .filterNot { headerLineRegex.containsMatchIn(it) && extractCellValues(it).isEmpty() }
+                .flatMap { cl -> extractCellValues(cl).also { if (it.size >= 2 && cl != line) snippet += " | $cl" } }
+
+            if (rowCells.size >= 2) {
+                val unsignedCells = rowCells.filter { !it.isSigned && it.value > 0.0 }
+                val signedCells = rowCells.filter { it.isSigned }
+                // Column 1: Wolumen (prefer cell without currency symbol if second cell has one)
+                if (unsignedCells.isNotEmpty()) {
+                    shares = unsignedCells[0].value
+                }
+                // Column 2: Wartość rynkowa
+                if (unsignedCells.size >= 2) {
+                    marketValue = unsignedCells[1].value
+                    unsignedCells[1].currency?.let { currency = it }
+                }
+                // Column 3: Zysk netto (signed +/-)
+                if (signedCells.isNotEmpty()) {
+                    netProfit = signedCells.last().value
+                    signedCells.last().currency?.let { currency = it }
+                }
+            }
+
+            // 2. Explicit labeled share count overrides/fills shares (BUY / KUPNO / Wol. / szt. / akcji)
             for (cl in cardLines) {
                 val labeled = buyVolRegex.find(cl)?.let { OcrTextUtils.parseShareNumber(it.groupValues[1]) }
                     ?: OcrTextUtils.extractShareCountWithLabel(cl)
                 if (labeled != null && labeled > 0.0) {
                     shares = labeled
-                    if (cl != line) snippet += " | $cl"
+                    if (!snippet.contains(cl)) snippet += " | $cl"
                     break
                 }
             }
 
-            // Pass 2: unlabeled standalone number fallback (skip P&L lines and currency values)
-            if (shares == null) {
-                for (cl in cardLines) {
-                    if (pnlDeltaLineRegex.containsMatchIn(cl)) continue
-                    val strippedTicker = xtbTickerRegex.replace(cl.uppercase(), " ")
-                    val candidate = OcrTextUtils.extractStandaloneShareCandidate(strippedTicker)
-                    if (candidate != null && candidate > 0.0) {
-                        shares = candidate
-                        if (cl != line) snippet += " | $cl"
-                        break
-                    }
-                }
-            }
-
-            // Extract open price / avg cost and currency (avoid signed P&L deltas!)
-            var avgCost = 0.0
-            var currency = defaultCurrencyForSuffix(xtbPair?.second, cardLines.joinToString(" "))
+            // 3. Explicit open price (Cena otw. / Open price)
             for (cl in cardLines) {
                 openPriceRegex.find(cl)?.let { m ->
                     val v = OcrTextUtils.parseNumber(m.groupValues[1]) ?: 0.0
                     if (v > 0.0) {
-                        avgCost = v
+                        explicitOpenPrice = v
                         currency = OcrTextUtils.detectCurrency(cl, fallback = currency)
                     }
                 }
-                if (avgCost > 0.0) break
+                if (explicitOpenPrice != null) break
             }
-            if (avgCost <= 0.0) {
+
+            // 4. Fallback for signed net profit line when not inside pipe-delimited row
+            if (netProfit == null) {
+                for (cl in cardLines) {
+                    signedDeltaRegex.matchEntire(cl)?.let { m ->
+                        netProfit = OcrTextUtils.parseNumber(m.groupValues[1])
+                    }
+                    if (netProfit != null) break
+                }
+            }
+
+            // 5. Fallback standalone share count if still missing
+            if (shares == null) {
                 for (cl in cardLines) {
                     if (pnlDeltaLineRegex.containsMatchIn(cl)) continue
-                    val money = OcrTextUtils.extractMoney(cl).firstOrNull()
-                    if (money != null && money.amount > 0.0) {
-                        currency = money.currency
-                        // On single-line card where money is likely total position value, compute per-share only when clearly larger than price
-                        avgCost = money.amount
+                    if (headerLineRegex.containsMatchIn(cl) && extractCellValues(cl).isEmpty()) continue
+                    val strippedTicker = xtbTickerRegex.replace(cl.uppercase(), " ")
+                    val candidate = OcrTextUtils.extractStandaloneShareCandidate(strippedTicker)
+                    if (candidate != null && candidate > 0.0) {
+                        shares = candidate
+                        if (!snippet.contains(cl)) snippet += " | $cl"
                         break
                     }
                 }
             }
 
-            if (shares != null && shares > 0.0) {
+            // 6. Fallback marketValue from money token when not extracted from columns
+            if (marketValue == null && explicitOpenPrice == null) {
+                for (cl in cardLines) {
+                    if (pnlDeltaLineRegex.containsMatchIn(cl)) continue
+                    val money = OcrTextUtils.extractMoney(cl).firstOrNull()
+                    if (money != null && money.amount > 0.0) {
+                        marketValue = money.amount
+                        currency = money.currency
+                        break
+                    }
+                }
+            }
+
+            // Compute exact per-share avgCost (NEVER store total marketValue as unit price!)
+            val finalShares = shares
+            if (finalShares != null && finalShares > 0.0) {
+                val avgCost = when {
+                    explicitOpenPrice != null && explicitOpenPrice > 0.0 -> explicitOpenPrice
+                    marketValue != null && marketValue > 0.0 && netProfit != null && (marketValue - netProfit) > 0.0 ->
+                        OcrTextUtils.cleanComputedCost((marketValue - netProfit) / finalShares)
+                    marketValue != null && marketValue > 0.0 ->
+                        OcrTextUtils.cleanComputedCost(marketValue / finalShares)
+                    else -> 0.0
+                }
                 results += ScannedPosition(
                     symbol = ticker,
-                    shares = shares,
+                    shares = finalShares,
                     avgCost = avgCost,
                     currency = currency,
                     broker = brokerCode,
                     rawSnippet = snippet,
-                    confidence = if (xtbPair != null) 0.90f else 0.78f,
+                    confidence = if (xtbPair != null) 0.92f else 0.78f,
                 )
                 i = nextIdx
             } else {

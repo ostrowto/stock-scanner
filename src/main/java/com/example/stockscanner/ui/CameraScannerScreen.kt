@@ -357,6 +357,7 @@ private fun extractSpatialRows(text: Text): List<String> {
                 left = box?.left ?: 0,
                 top = box?.top ?: 0,
                 bottom = box?.bottom ?: 0,
+                right = box?.right ?: 0,
             )
         }
     }

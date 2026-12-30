@@ -220,4 +220,40 @@ class BrokerParsersTest {
         assertEquals(0.00451234, sxr8.shares, 1e-12)
         assertEquals(512.9875, sxr8.avgCost, 1e-12)
     }
+
+    @Test
+    fun xtbParser_parsesThreeColumnMarketValueAndNetProfitWithoutMerging() {
+        val boxes = listOf(
+            // Header row
+            OcrTextUtils.OcrLineBox("Wolumen", left = 20, top = 80, bottom = 110, right = 170),
+            OcrTextUtils.OcrLineBox("Wartość rynkowa", left = 340, top = 80, bottom = 110, right = 620),
+            OcrTextUtils.OcrLineBox("Zysk netto", left = 720, top = 80, bottom = 110, right = 900),
+            // Card 1: AAPL.US with integer volume "1" next to market value "268.75 USD" (MUST NOT merge into 1268.75!)
+            OcrTextUtils.OcrLineBox("AAPL.US", left = 20, top = 140, bottom = 175, right = 200),
+            OcrTextUtils.OcrLineBox("1", left = 20, top = 190, bottom = 225, right = 45),
+            OcrTextUtils.OcrLineBox("268.75", left = 340, top = 190, bottom = 225, right = 460),
+            OcrTextUtils.OcrLineBox("USD", left = 470, top = 190, bottom = 225, right = 540),
+            OcrTextUtils.OcrLineBox("+18.75 USD", left = 720, top = 190, bottom = 225, right = 920),
+            // Card 2: SXR8.DE fractional volume with dot & negative net profit
+            OcrTextUtils.OcrLineBox("SXR8.DE", left = 20, top = 280, bottom = 315, right = 200),
+            OcrTextUtils.OcrLineBox("0.5000", left = 20, top = 330, bottom = 365, right = 140),
+            OcrTextUtils.OcrLineBox("125.50 EUR", left = 340, top = 330, bottom = 365, right = 560),
+            OcrTextUtils.OcrLineBox("-4.50 EUR", left = 720, top = 330, bottom = 365, right = 900),
+        )
+        val rows = OcrTextUtils.groupIntoRows(boxes)
+        val parsed = BrokerRegistry.parseWith("XTB", rows)
+        assertEquals(2, parsed.size)
+
+        val aapl = parsed.first { it.symbol == "AAPL" }
+        assertEquals(1.0, aapl.shares, 1e-12)
+        // Exact cost basis per share: (268.75 - 18.75) / 1 = 250.00
+        assertEquals(250.0, aapl.avgCost, 1e-6)
+        assertEquals("USD", aapl.currency)
+
+        val sxr8 = parsed.first { it.symbol == "SXR8" }
+        assertEquals(0.5, sxr8.shares, 1e-12)
+        // Exact cost basis per share: (125.50 - (-4.50)) / 0.5 = 260.00
+        assertEquals(260.0, sxr8.avgCost, 1e-6)
+        assertEquals("EUR", sxr8.currency)
+    }
 }

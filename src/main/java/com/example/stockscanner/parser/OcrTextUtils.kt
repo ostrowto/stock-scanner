@@ -168,14 +168,16 @@ object OcrTextUtils {
         val left: Int,
         val top: Int,
         val bottom: Int,
+        val right: Int = left,
     ) {
         val centerY: Int get() = (top + bottom) / 2
         val height: Int get() = (bottom - top).coerceAtLeast(1)
     }
 
     /**
-     * Reconstruct visual horizontal rows from ML Kit bounding boxes so 2-column broker cards
-     * (left: ticker/name, right: shares/value) stay together on the same logical line.
+     * Reconstruct visual horizontal rows from ML Kit bounding boxes so multi-column broker cards
+     * (e.g. XTB: Wolumen | Wartość rynkowa | Zysk netto) stay on the same logical line while
+     * preserving column boundaries with " | " so adjacent numbers never merge into thousands!
      */
     fun groupIntoRows(boxes: List<OcrLineBox>): List<String> {
         val valid = boxes.filter { it.text.isNotBlank() }
@@ -184,6 +186,7 @@ object OcrTextUtils {
         val sortedHeights = valid.map { it.height }.sorted()
         val medianH = sortedHeights[sortedHeights.size / 2]
         val rowTolerance = (medianH * 0.65).toInt().coerceAtLeast(10)
+        val columnGapThreshold = (medianH * 0.9).toInt().coerceAtLeast(18)
 
         val rows = mutableListOf<MutableList<OcrLineBox>>()
         for (item in valid.sortedBy { it.centerY }) {
@@ -198,7 +201,19 @@ object OcrTextUtils {
             }
         }
         return rows.map { row ->
-            row.sortedBy { it.left }.joinToString("   ") { it.text.trim() }
+            val ordered = row.sortedBy { it.left }
+            val sb = StringBuilder()
+            ordered.forEachIndexed { idx, box ->
+                val txt = box.text.trim()
+                if (idx > 0) {
+                    val prev = ordered[idx - 1]
+                    val gap = box.left - prev.right
+                    val hasRealWidth = prev.right > prev.left
+                    sb.append(if (!hasRealWidth || gap >= columnGapThreshold) " | " else " ")
+                }
+                sb.append(txt)
+            }
+            sb.toString()
         }
     }
 
