@@ -85,12 +85,14 @@ import java.util.concurrent.Executors
 @Composable
 fun CameraScannerScreen(
     selectedBroker: String,
+    tickersOnlyMode: Boolean,
     scannedCount: Int,
     canUndoLastBatch: Boolean,
     isAuthenticated: Boolean,
     isBusy: Boolean,
     lastBatchEvents: List<ScanEvent>,
     onBrokerSelected: (String) -> Unit,
+    onToggleTickersOnly: (Boolean) -> Unit,
     onCaptureLines: (List<String>, String) -> Unit,
     onDeletePosition: (String) -> Unit,
     onUndoLastBatch: () -> Unit,
@@ -331,11 +333,30 @@ fun CameraScannerScreen(
                     )
                 }
             }
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                FilterChip(
+                    selected = tickersOnlyMode,
+                    onClick = { onToggleTickersOnly(true) },
+                    label = { Text("Tylko nazwy", fontSize = 11.5.sp, fontWeight = if (tickersOnlyMode) FontWeight.Bold else FontWeight.Normal) },
+                )
+                FilterChip(
+                    selected = !tickersOnlyMode,
+                    onClick = { onToggleTickersOnly(false) },
+                    label = { Text("Pełne dane", fontSize = 11.5.sp, fontWeight = if (!tickersOnlyMode) FontWeight.Bold else FontWeight.Normal) },
+                )
+            }
             Text(
-                text = "Wskazówka: ${BrokerRegistry.byCode(selectedBroker).shortHint}",
+                text = if (tickersOnlyMode) {
+                    "Tryb: tylko nazwy spółek — liczby wpiszesz łatwo w aplikacji lub na Liście."
+                } else {
+                    "Wskazówka: ${BrokerRegistry.byCode(selectedBroker).shortHint}"
+                },
                 fontSize = 10.5.sp,
                 color = SmtMuted,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }

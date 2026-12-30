@@ -65,6 +65,7 @@ fun ReviewAndSaveScreen(
     onUpdate: (ScannedPosition) -> Unit,
     onDelete: (String) -> Unit,
     onAddManual: () -> Unit,
+    onConvertAllToTickersOnly: () -> Unit,
     onDeduplicateSymbols: () -> Unit,
     canUndoLastBatch: Boolean,
     onUndoLastBatch: () -> Unit,
@@ -132,6 +133,14 @@ fun ReviewAndSaveScreen(
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = null)
                 Text("Dodaj", maxLines = 1)
+            }
+        }
+
+        if (positions.any { it.shares > 0.0 }) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = onConvertAllToTickersOnly, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                    Text("Wyślij tylko nazwy (wyzeruj liczby)", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
 
@@ -357,11 +366,12 @@ private fun EditablePositionCard(
     onUpdate: (ScannedPosition) -> Unit,
     onDelete: () -> Unit,
 ) {
-    var sharesText by remember(pos.id) { mutableStateOf(OcrTextUtils.formatExactDecimal(pos.shares)) }
-    var avgText by remember(pos.id) { mutableStateOf(if (pos.avgCost > 0.0) OcrTextUtils.formatExactDecimal(pos.avgCost) else "") }
-    var mvText by remember(pos.id) { mutableStateOf(if (pos.marketValue > 0.0) OcrTextUtils.formatExactDecimal(pos.marketValue) else "") }
-    var npText by remember(pos.id) { mutableStateOf(pos.netProfit?.let { OcrTextUtils.formatExactDecimal(it) } ?: "") }
-    var showCalc by remember(pos.id) { mutableStateOf(pos.marketValue > 0.0 || pos.avgCost <= 0.0) }
+    var sharesText by remember(pos.id, pos.shares) { mutableStateOf(if (pos.shares > 0.0) OcrTextUtils.formatExactDecimal(pos.shares) else "") }
+    var avgText by remember(pos.id, pos.avgCost) { mutableStateOf(if (pos.avgCost > 0.0) OcrTextUtils.formatExactDecimal(pos.avgCost) else "") }
+    var mvText by remember(pos.id, pos.marketValue) { mutableStateOf(if (pos.marketValue > 0.0) OcrTextUtils.formatExactDecimal(pos.marketValue) else "") }
+    var npText by remember(pos.id, pos.netProfit) { mutableStateOf(pos.netProfit?.let { OcrTextUtils.formatExactDecimal(it) } ?: "") }
+    var showCalc by remember(pos.id) { mutableStateOf(pos.marketValue > 0.0) }
+    val needsFill = pos.shares <= 0.0
 
     Card(
         colors = CardDefaults.cardColors(containerColor = if (isDuplicateTicker) SmtAmberBg else SmtCard),
@@ -374,6 +384,13 @@ private fun EditablePositionCard(
                     text = "⚠ Duplikat tickera ${pos.symbol} — sprawdź, czy nie zeskanowano go dwa razy",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
+                    color = SmtAmberInk,
+                )
+            } else if (needsFill) {
+                Text(
+                    text = "Do uzupełnienia — możesz wysłać samą nazwę albo wpisać ilość poniżej",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
                     color = SmtAmberInk,
                 )
             }

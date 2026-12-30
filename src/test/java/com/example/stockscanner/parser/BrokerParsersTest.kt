@@ -298,4 +298,38 @@ class BrokerParsersTest {
         // (330 - 30) / 1.5 = 200.0
         assertEquals(200.0, parsed[0].avgCost, 1e-6)
     }
+
+    @Test
+    fun xtbParser_prefersStructuredRowAfterHeaderAndNormalizesMiddleDot() {
+        val lines = listOf(
+            "AAPL.US",
+            "123.45", // stray reference price before header should NOT shift volume column
+            "Wolumen | Wartość rynkowa | Zysk netto",
+            "12·50 | 2 750.00 USD | +250.00 USD",
+        )
+        val parsed = BrokerRegistry.parseWith("XTB", lines)
+        assertEquals(1, parsed.size)
+        val p = parsed.first()
+        assertEquals("AAPL", p.symbol)
+        assertEquals(12.5, p.shares, 1e-12)
+        assertEquals(2750.0, p.marketValue, 1e-6)
+        assertEquals(250.0, p.netProfit!!, 1e-6)
+        // (2750 - 250) / 12.5 = 200.0
+        assertEquals(200.0, p.avgCost, 1e-6)
+    }
+
+    @Test
+    fun tickersOnly_extractsMultipleTickersWithoutNumericValues() {
+        val lines = listOf(
+            "AAPL.US",
+            "CDR.PL",
+            "SXR8.DE",
+            "Wolumen | Wartość rynkowa | Zysk netto",
+        )
+        val found = BrokerRegistry.extractTickersOnly("XTB", lines)
+        assertEquals(listOf("AAPL", "CDR", "SXR8"), found.map { it.symbol })
+        assertEquals(listOf("USD", "PLN", "EUR"), found.map { it.currency })
+        assertTrue(found.all { it.shares == 0.0 && it.avgCost == 0.0 })
+        assertTrue(found.all { it.notes.contains("uzupe", ignoreCase = true) })
+    }
 }

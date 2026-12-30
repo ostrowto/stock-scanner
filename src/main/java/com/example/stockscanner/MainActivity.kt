@@ -64,7 +64,8 @@ class MainActivity : ComponentActivity() {
                 var hubMsg by remember { mutableStateOf<String?>(null) }
                 var hubIsErr by remember { mutableStateOf(false) }
 
-                var selectedBroker by remember { mutableStateOf("REVOLUT") }
+                var selectedBroker by remember { mutableStateOf(prefs.getString("selected_broker", "XTB") ?: "XTB") }
+                var tickersOnlyMode by remember { mutableStateOf(prefs.getBoolean("tickers_only_mode", true)) }
                 var positions by remember { mutableStateOf<List<ScannedPosition>>(emptyList()) }
                 var previousPositionsSnapshot by remember { mutableStateOf<List<ScannedPosition>?>(null) }
                 var scanEvents by remember { mutableStateOf<List<ScanEvent>>(emptyList()) }
@@ -265,15 +266,27 @@ class MainActivity : ComponentActivity() {
 
                             1 -> CameraScannerScreen(
                                 selectedBroker = selectedBroker,
+                                tickersOnlyMode = tickersOnlyMode,
                                 scannedCount = positions.size,
                                 canUndoLastBatch = previousPositionsSnapshot != null,
                                 isAuthenticated = authState?.authenticated == true,
                                 isBusy = isBusy,
                                 lastBatchEvents = lastBatchEvents,
-                                onBrokerSelected = { selectedBroker = it },
+                                onBrokerSelected = {
+                                    selectedBroker = it
+                                    prefs.edit().putString("selected_broker", it).apply()
+                                },
+                                onToggleTickersOnly = { enabled ->
+                                    tickersOnlyMode = enabled
+                                    prefs.edit().putBoolean("tickers_only_mode", enabled).apply()
+                                },
                                 onCaptureLines = { lines, broker ->
                                     lastRawLines = lines
-                                    val found = BrokerRegistry.parseWith(broker, lines)
+                                    val found = if (tickersOnlyMode) {
+                                        BrokerRegistry.extractTickersOnly(broker, lines)
+                                    } else {
+                                        BrokerRegistry.parseWith(broker, lines)
+                                    }
                                     val batchEvents = mutableListOf<ScanEvent>()
 
                                     if (found.isEmpty()) {
@@ -288,8 +301,13 @@ class MainActivity : ComponentActivity() {
                                         val prevByKey = positions.associateBy { it.dedupKey }
                                         val prevBySymbol = positions.associateBy { it.symbol.trim().uppercase() }
                                         found.forEach { item ->
-                                            val sharesTxt = OcrTextUtils.formatExactDecimal(item.shares)
-                                            val priceTxt = if (item.avgCost > 0.0) " @ ${OcrTextUtils.formatExactDecimal(item.avgCost)} ${item.currency}" else ""
+                                            val qtyTxt = if (item.shares <= 0.0) {
+                                                "do uzupełnienia"
+                                            } else {
+                                                val sharesTxt = OcrTextUtils.formatExactDecimal(item.shares)
+                                                val priceTxt = if (item.avgCost > 0.0) " @ ${OcrTextUtils.formatExactDecimal(item.avgCost)} ${item.currency}" else ""
+                                                "$sharesTxt szt.$priceTxt"
+                                            }
                                             val prevKey = prevByKey[item.dedupKey]
                                             val prevSym = prevBySymbol[item.symbol.trim().uppercase()]
                                             when {
@@ -297,7 +315,7 @@ class MainActivity : ComponentActivity() {
                                                     batchEvents += ScanEvent(
                                                         kind = ScanEventKind.ADDED,
                                                         title = "+ ${item.symbol}",
-                                                        detail = "$sharesTxt szt.$priceTxt [$broker]",
+                                                        detail = "$qtyTxt [$broker]",
                                                         positionId = item.id,
                                                     )
                                                 }
@@ -307,6 +325,13 @@ class MainActivity : ComponentActivity() {
                                                         title = "⚠ Duplikat ${item.symbol}",
                                                         detail = "Już na liście pod ${prevSym.broker} (dodano też [$broker])",
                                                         positionId = item.id,
+                                                    )
+                                                }
+                                                prevKey != null && item.shares > 0.0 && prevKey.shares <= 0.0 -> {
+                                                    batchEvents += ScanEvent(
+                                                        kind = ScanEventKind.UPDATED,
+                                                        title = "~ ${item.symbol}",
+                                                        detail = "Uzupełniono dane: $qtyTxt",
                                                     )
                                                 }
                                                 prevKey != null && item.avgCost > 0.0 && prevKey.avgCost <= 0.0 -> {
@@ -355,11 +380,33 @@ class MainActivity : ComponentActivity() {
                                 onAddManual = {
                                     positions = positions + ScannedPosition(
                                         symbol = "AAPL",
-                                        shares = 1.0,
+                                        shares = if (tickersOnlyMode) 0.0 else 1.0,
                                         avgCost = 0.0,
                                         currency = "USD",
                                         broker = selectedBroker,
                                         rawSnippet = "Dodano ręcznie",
+                                        notes = if (tickersOnlyMode) "Skan (do uzupełnienia)" else "Dodano ręcznie",
+                                    )
+                                },
+                                onConvertAllToTickersOnly = {
+                                    previousPositionsSnapshot = positions
+                                    positions = positions.map {
+                                        it.copy(
+                                            shares = 0.0,
+                                            avgCost = 0.0,
+                                            marketValue = 0.0,
+                                            netProfit = null,
+                                            notes = "Skan (do uzupełnienia)",
+                                        )
+                                    }
+                                    appendEvents(
+                                        listOf(
+                                            ScanEvent(
+                                                kind = ScanEventKind.UPDATED,
+                                                title = "Wyzerowano liczby (${positions.size})",
+                                                detail = "Gotowe do wysłania samych nazw spółek",
+                                            )
+                                        )
                                     )
                                 },
                                 onDeduplicateSymbols = {

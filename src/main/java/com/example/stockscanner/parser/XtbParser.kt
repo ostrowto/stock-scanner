@@ -175,10 +175,24 @@ class XtbParser : BrokerParser {
             var currency = defaultCurrencyForSuffix(xtbPair?.second, allText)
             var snippet = line
 
-            // 1. Check explicit 3-column XTB row(s): Wolumen | Wartość rynkowa | Zysk netto
-            val rowCells = cardLines
-                .filterNot { headerLineRegex.containsMatchIn(it) && extractCellValues(it).isEmpty() }
-                .flatMap { cl -> extractCellValues(cl).also { if (it.size >= 2 && cl != line) snippet += " | $cl" } }
+            // 1. Check explicit 3-column XTB row: Wolumen | Wartość rynkowa | Zysk netto
+            // Prefer the structured pipe-delimited row right after a header line (or the richest single row)
+            // so stray numbers elsewhere in the card window never shift columns!
+            val structuredRows = cardLines.mapIndexedNotNull { idx, cl ->
+                val cells = extractCellValues(cl)
+                if (cells.size >= 2) Triple(idx, cl, cells) else null
+            }
+            val headerIdx = cardLines.indexOfFirst { headerLineRegex.containsMatchIn(it) && extractCellValues(it).isEmpty() }
+            val chosenRow = when {
+                headerIdx >= 0 -> structuredRows.firstOrNull { it.first > headerIdx } ?: structuredRows.maxByOrNull { it.third.size }
+                else -> structuredRows.maxByOrNull { (_, _, cells) ->
+                    cells.size * 10 + (if (cells.any { it.isSigned }) 3 else 0) + (if (cells.any { it.currency != null }) 2 else 0)
+                }
+            }
+            val rowCells = chosenRow?.third ?: emptyList()
+            if (chosenRow != null && chosenRow.second != line) {
+                snippet += " | ${chosenRow.second}"
+            }
 
             if (rowCells.size >= 2) {
                 val unsignedCells = rowCells.filter { !it.isSigned && it.value > 0.0 }
@@ -292,6 +306,7 @@ class XtbParser : BrokerParser {
                         OcrTextUtils.cleanComputedCost(mv / finalShares)
                     else -> 0.0
                 }
+                val suspiciousRepeatedDigits = Regex("""(\d)\1{4,}""").containsMatchIn(OcrTextUtils.formatExactDecimal(finalShares))
                 results += ScannedPosition(
                     symbol = ticker,
                     shares = finalShares,
@@ -301,7 +316,11 @@ class XtbParser : BrokerParser {
                     marketValue = mv,
                     netProfit = np,
                     rawSnippet = snippet,
-                    confidence = if (xtbPair != null) 0.92f else 0.78f,
+                    confidence = when {
+                        suspiciousRepeatedDigits -> 0.45f
+                        xtbPair != null -> 0.92f
+                        else -> 0.78f
+                    },
                 )
                 i = nextIdx
             } else {
@@ -313,5 +332,33 @@ class XtbParser : BrokerParser {
             return UniversalBrokerParser(brokerCodeOverride = brokerCode).parse(cleaned)
         }
         return BrokerRegistry.mergeDeduplicated(emptyList(), results)
+    }
+
+    /** Extract all visible XTB tickers even when volume/price cells are missing or distorted by OCR. */
+    fun extractTickers(lines: List<String>): List<ScannedPosition> {
+        val cleaned = OcrTextUtils.cleanLines(lines)
+        val hasAnySuffixed = cleaned.any { extractXtbSuffixedTicker(it) != null }
+        val seen = LinkedHashMap<String, ScannedPosition>()
+        for (line in cleaned) {
+            val pair = extractXtbSuffixedTicker(line)
+            val ticker = when {
+                pair != null -> pair.first
+                !hasAnySuffixed -> OcrTextUtils.extractTicker(line)
+                else -> null
+            } ?: continue
+            if (ticker !in seen) {
+                seen[ticker] = ScannedPosition(
+                    symbol = ticker,
+                    shares = 0.0,
+                    avgCost = 0.0,
+                    currency = defaultCurrencyForSuffix(pair?.second, line),
+                    broker = brokerCode,
+                    rawSnippet = line,
+                    confidence = if (pair != null) 0.95f else 0.8f,
+                    notes = "Skan (do uzupełnienia)",
+                )
+            }
+        }
+        return seen.values.toList()
     }
 }

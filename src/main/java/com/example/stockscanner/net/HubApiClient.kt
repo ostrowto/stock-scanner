@@ -187,6 +187,7 @@ class HubApiClient(initialBaseUrl: String = DEFAULT_BASE_URL) {
                 }
                 val payload = JSONObject()
                     .put("default_broker", defaultBroker)
+                    .put("allow_zero_shares", true)
                     .put("positions", arr)
                 val (code, body) = request("POST", "/api/investor/positions/batch", payload)
                 val obj = JSONObject(body.ifBlank { "{}" })
@@ -199,12 +200,15 @@ class HubApiClient(initialBaseUrl: String = DEFAULT_BASE_URL) {
                     val inp = s.optString("input_symbol")
                     val matched = s.optString("matched_symbol")
                     val action = s.optString("action", "saved")
-                    val sharesTxt = OcrTextUtils.formatExactDecimal(s.optDouble("shares", 0.0))
+                    val sh = s.optDouble("shares", 0.0)
+                    val sharesTxt = if (sh <= 0.0) "do uzupełnienia" else "${OcrTextUtils.formatExactDecimal(sh)} szt."
                     val broker = s.optString("broker")
-                    if (inp.equals(matched, ignoreCase = true)) {
-                        "$matched ($sharesTxt szt., $broker) → $action"
+                    if (action == "kept") {
+                        "$matched (już w bazie — zachowano ilość, $broker)"
+                    } else if (inp.equals(matched, ignoreCase = true)) {
+                        "$matched ($sharesTxt, $broker) → $action"
                     } else {
-                        "$inp → $matched ($sharesTxt szt., $broker) → $action"
+                        "$inp → $matched ($sharesTxt, $broker) → $action"
                     }
                 }
                 val unmatched = (0 until unmatchedArr.length()).map {

@@ -320,6 +320,7 @@ object OcrTextUtils {
                 .replace('\u2212', '-') // Unicode minus −
                 .replace('\u2013', '-') // En-dash –
                 .replace('\u2014', '-') // Em-dash —
+                .replace(Regex("""(?<=\d)[·•](?=\d)"""), ".") // OCR decimal middle-dot between digits
                 .replace(Regex("""\s+"""), " ")
         }.filter { !isNoiseLine(it) }
 }
