@@ -13,8 +13,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Warning
@@ -22,6 +26,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
@@ -61,6 +66,8 @@ fun ReviewAndSaveScreen(
     onDelete: (String) -> Unit,
     onAddManual: () -> Unit,
     onDeduplicateSymbols: () -> Unit,
+    canUndoLastBatch: Boolean,
+    onUndoLastBatch: () -> Unit,
     onClearAll: () -> Unit,
     onGoToHub: () -> Unit,
     onAcceptEduAndSave: () -> Unit,
@@ -112,7 +119,7 @@ fun ReviewAndSaveScreen(
                     maxLines = 1,
                 )
                 Text(
-                    text = "Sprawdź tickery, duplikaty i przecinki przed zapisem.",
+                    text = "Broker: $selectedBroker · popraw wartości lub przelicz z XTB.",
                     fontSize = 12.sp,
                     color = SmtMuted,
                     maxLines = 1,
@@ -302,8 +309,21 @@ fun ReviewAndSaveScreen(
         }
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onClearAll, enabled = (positions.isNotEmpty() || scanEvents.isNotEmpty()) && !isBusy) {
-                Text("Wyczyść", maxLines = 1)
+            if (canUndoLastBatch) {
+                OutlinedButton(
+                    onClick = onUndoLastBatch,
+                    enabled = !isBusy,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = "Cofnij ostatni skan")
+                }
+            }
+            OutlinedButton(
+                onClick = onClearAll,
+                enabled = (positions.isNotEmpty() || scanEvents.isNotEmpty()) && !isBusy,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                Text("Wyczyść", maxLines = 1, color = SmtRed)
             }
             Button(
                 onClick = {
@@ -319,9 +339,9 @@ fun ReviewAndSaveScreen(
                 modifier = Modifier.weight(1f),
             ) {
                 Icon(Icons.Rounded.CloudUpload, contentDescription = null)
-                Spacer(Modifier.padding(horizontal = 4.dp))
+                Spacer(Modifier.padding(horizontal = 3.dp))
                 Text(
-                    text = if (isAuthenticated) "Zapisz do bazy ($selectedBroker)" else "Zaloguj się i zapisz",
+                    text = if (isAuthenticated) "Wyślij do bazy (${positions.size})" else "Zaloguj i wyślij",
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                 )
@@ -339,6 +359,9 @@ private fun EditablePositionCard(
 ) {
     var sharesText by remember(pos.id) { mutableStateOf(OcrTextUtils.formatExactDecimal(pos.shares)) }
     var avgText by remember(pos.id) { mutableStateOf(if (pos.avgCost > 0.0) OcrTextUtils.formatExactDecimal(pos.avgCost) else "") }
+    var mvText by remember(pos.id) { mutableStateOf(if (pos.marketValue > 0.0) OcrTextUtils.formatExactDecimal(pos.marketValue) else "") }
+    var npText by remember(pos.id) { mutableStateOf(pos.netProfit?.let { OcrTextUtils.formatExactDecimal(it) } ?: "") }
+    var showCalc by remember(pos.id) { mutableStateOf(pos.marketValue > 0.0 || pos.avgCost <= 0.0) }
 
     Card(
         colors = CardDefaults.cardColors(containerColor = if (isDuplicateTicker) SmtAmberBg else SmtCard),
@@ -378,7 +401,7 @@ private fun EditablePositionCard(
                     value = sharesText,
                     onValueChange = { raw ->
                         sharesText = raw
-                        val parsed = raw.replace(',', '.').toDoubleOrNull()
+                        val parsed = OcrTextUtils.parseShareNumber(raw)
                         if (parsed != null && parsed >= 0.0) onUpdate(pos.copy(shares = parsed))
                     },
                     label = { Text("Ilość akcji") },
@@ -390,7 +413,7 @@ private fun EditablePositionCard(
                     value = avgText,
                     onValueChange = { raw ->
                         avgText = raw
-                        val parsed = raw.replace(',', '.').toDoubleOrNull() ?: 0.0
+                        val parsed = OcrTextUtils.parseShareNumber(raw) ?: 0.0
                         onUpdate(pos.copy(avgCost = parsed.coerceAtLeast(0.0)))
                     },
                     label = { Text("Śr. cena (${pos.currency})") },
@@ -399,8 +422,88 @@ private fun EditablePositionCard(
                     modifier = Modifier.weight(1f),
                 )
             }
+
+            // Quick currency selector + toggle for XTB manual price calculator
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    listOf("USD", "EUR", "PLN", "GBP", "CHF").forEach { cur ->
+                        FilterChip(
+                            selected = pos.currency.equals(cur, ignoreCase = true),
+                            onClick = { onUpdate(pos.copy(currency = cur)) },
+                            label = { Text(cur, fontSize = 11.sp) },
+                        )
+                    }
+                }
+                TextButton(onClick = { showCalc = !showCalc }) {
+                    Icon(Icons.Rounded.Calculate, contentDescription = null)
+                    Text(if (showCalc) "Ukryj" else "Przelicz", fontSize = 11.sp, maxLines = 1)
+                }
+            }
+
+            // Manual XTB helper: compute exact avgCost = (Wartość rynkowa - Zysk netto) / Ilość
+            if (showCalc) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = mvText,
+                        onValueChange = { raw ->
+                            mvText = raw
+                            val parsed = OcrTextUtils.parseShareNumber(raw) ?: 0.0
+                            onUpdate(pos.copy(marketValue = parsed.coerceAtLeast(0.0)))
+                        },
+                        label = { Text("Wartość rynk.") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = npText,
+                        onValueChange = { raw ->
+                            npText = raw
+                            val parsed = if (raw.isBlank()) null else OcrTextUtils.parseShareNumber(raw)
+                            onUpdate(pos.copy(netProfit = parsed))
+                        },
+                        label = { Text("Zysk (+/-)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val sh = OcrTextUtils.parseShareNumber(sharesText) ?: pos.shares
+                            val mv = OcrTextUtils.parseShareNumber(mvText) ?: 0.0
+                            val np = if (npText.isBlank()) 0.0 else (OcrTextUtils.parseShareNumber(npText) ?: 0.0)
+                            if (sh > 0.0 && mv > 0.0 && (mv - np) > 0.0) {
+                                val computed = OcrTextUtils.cleanComputedCost((mv - np) / sh)
+                                avgText = OcrTextUtils.formatExactDecimal(computed)
+                                onUpdate(pos.copy(shares = sh, marketValue = mv, netProfit = if (npText.isBlank()) null else np, avgCost = computed))
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                    ) {
+                        Text("=", fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+                    }
+                }
+            }
+
             if (pos.rawSnippet.isNotBlank()) {
-                Text("OCR: ${pos.rawSnippet}", fontSize = 10.sp, color = SmtMuted, maxLines = 1)
+                Text(
+                    text = "OCR: ${pos.rawSnippet}",
+                    fontSize = 10.5.sp,
+                    color = SmtMuted,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }

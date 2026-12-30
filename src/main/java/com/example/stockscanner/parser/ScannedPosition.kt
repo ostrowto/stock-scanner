@@ -9,6 +9,8 @@ data class ScannedPosition(
     val avgCost: Double = 0.0,
     val currency: String = "USD",
     val broker: String,
+    val marketValue: Double = 0.0,
+    val netProfit: Double? = null,
     val rawSnippet: String = "",
     val confidence: Float = 0.8f,
     val notes: String = "Camera scan",

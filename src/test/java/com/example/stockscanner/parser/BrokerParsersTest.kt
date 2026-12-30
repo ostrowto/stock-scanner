@@ -254,6 +254,29 @@ class BrokerParsersTest {
         assertEquals(0.5, sxr8.shares, 1e-12)
         // Exact cost basis per share: (125.50 - (-4.50)) / 0.5 = 260.00
         assertEquals(260.0, sxr8.avgCost, 1e-6)
+        assertEquals(125.50, sxr8.marketValue, 1e-6)
+        assertEquals(-4.50, sxr8.netProfit!!, 1e-6)
         assertEquals("EUR", sxr8.currency)
+    }
+
+    @Test
+    fun xtbParser_handlesUnicodeMinusAndLabeledDetailScreen() {
+        val lines = listOf(
+            "XTB",
+            "CDR.PL",
+            "Wolumen: 2.5000",
+            "Wartość rynkowa: 425.00 PLN",
+            "Zysk netto: −25.00 PLN",
+        )
+        val parsed = BrokerRegistry.parseWith("XTB", lines)
+        assertEquals(1, parsed.size)
+        val cdr = parsed.first()
+        assertEquals("CDR", cdr.symbol)
+        assertEquals(2.5, cdr.shares, 1e-12)
+        assertEquals(425.0, cdr.marketValue, 1e-6)
+        assertEquals(-25.0, cdr.netProfit!!, 1e-6)
+        // (425 - (-25)) / 2.5 = 180.0
+        assertEquals(180.0, cdr.avgCost, 1e-6)
+        assertEquals("PLN", cdr.currency)
     }
 }

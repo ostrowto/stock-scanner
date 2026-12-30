@@ -26,7 +26,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.PhotoLibrary
@@ -37,6 +41,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -70,9 +75,16 @@ import java.util.concurrent.Executors
 fun CameraScannerScreen(
     selectedBroker: String,
     scannedCount: Int,
+    canUndoLastBatch: Boolean,
+    isAuthenticated: Boolean,
+    isBusy: Boolean,
     lastBatchEvents: List<ScanEvent>,
     onBrokerSelected: (String) -> Unit,
     onCaptureLines: (List<String>, String) -> Unit,
+    onDeletePosition: (String) -> Unit,
+    onUndoLastBatch: () -> Unit,
+    onClearAll: () -> Unit,
+    onQuickSend: () -> Unit,
     onOpenReview: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -85,6 +97,7 @@ fun CameraScannerScreen(
         )
     }
     var torchEnabled by remember { mutableStateOf(false) }
+    var zoomRatio by remember { mutableStateOf(1f) }
     var liveLines by remember { mutableStateOf<List<String>>(emptyList()) }
     var liveLineCount by remember { mutableIntStateOf(0) }
     var suggestedBroker by remember { mutableStateOf<String?>(null) }
@@ -114,6 +127,8 @@ fun CameraScannerScreen(
 
     val cameraController = remember(context) {
         LifecycleCameraController(context).apply {
+            isPinchToZoomEnabled = true
+            isTapToFocusEnabled = true
             setImageAnalysisAnalyzer(
                 analysisExecutor,
                 MlKitAnalyzer(
@@ -213,6 +228,34 @@ fun CameraScannerScreen(
                     )
                 }
 
+                // Zoom buttons (1x / 2x / 3x) so you can scan 3 items or zoom in cleanly for exact decimals
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(10.dp)
+                        .background(Color(0x991E1914), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    listOf(1f to "1×", 2f to "2×", 3f to "3×").forEach { (ratio, label) ->
+                        val active = zoomRatio == ratio
+                        TextButton(
+                            onClick = {
+                                zoomRatio = ratio
+                                runCatching { cameraController.setZoomRatio(ratio) }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (active) Color(0xFFFFD166) else Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
+
                 // Torch toggle
                 IconButton(
                     onClick = {
@@ -290,14 +333,34 @@ fun CameraScannerScreen(
                                     ScanEventKind.DUPLICATE, ScanEventKind.WARNING, ScanEventKind.UNMATCHED -> SmtAmberInk
                                     ScanEventKind.ERROR -> SmtRed
                                 }
-                                Text(
-                                    text = if (ev.detail.isNotBlank()) "${ev.title} — ${ev.detail}" else ev.title,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = tint,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = if (ev.detail.isNotBlank()) "${ev.title} — ${ev.detail}" else ev.title,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = tint,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    val pid = ev.positionId
+                                    if (pid != null) {
+                                        IconButton(
+                                            onClick = { onDeletePosition(pid) },
+                                            modifier = Modifier.padding(start = 4.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "Usuń tę pozycję",
+                                                tint = SmtRed,
+                                            )
+                                        }
+                                    }
+                                }
                             }
                             if (lastBatchEvents.size > preview.size) {
                                 Text(
@@ -310,6 +373,7 @@ fun CameraScannerScreen(
                     }
                 }
 
+                // Primary scan controls
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -341,6 +405,48 @@ fun CameraScannerScreen(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     ) {
                         Text("Lista ($scannedCount)", maxLines = 1)
+                    }
+                }
+
+                // Easy bottom undo / clear / send bar
+                if (scannedCount > 0 || canUndoLastBatch) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedButton(
+                            onClick = onUndoLastBatch,
+                            enabled = canUndoLastBatch && !isBusy,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = null)
+                            Spacer(Modifier.padding(horizontal = 2.dp))
+                            Text("Cofnij", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onClearAll,
+                            enabled = scannedCount > 0 && !isBusy,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        ) {
+                            Icon(Icons.Rounded.DeleteSweep, contentDescription = null, tint = SmtRed)
+                            Spacer(Modifier.padding(horizontal = 2.dp))
+                            Text("Wyczyść", maxLines = 1, color = SmtRed)
+                        }
+                        Button(
+                            onClick = onQuickSend,
+                            enabled = scannedCount > 0 && !isBusy,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Rounded.CloudUpload, contentDescription = null)
+                            Spacer(Modifier.padding(horizontal = 2.dp))
+                            Text(
+                                text = if (isAuthenticated) "Wyślij ($scannedCount)" else "Zaloguj i wyślij",
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }

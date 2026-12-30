@@ -272,6 +272,11 @@ object OcrTextUtils {
     }
 
     fun cleanLines(rawLines: List<String>): List<String> =
-        rawLines.map { it.trim().replace(Regex("""\s+"""), " ") }
-            .filter { !isNoiseLine(it) }
+        rawLines.map {
+            it.trim()
+                .replace('\u2212', '-') // Unicode minus −
+                .replace('\u2013', '-') // En-dash –
+                .replace('\u2014', '-') // Em-dash —
+                .replace(Regex("""\s+"""), " ")
+        }.filter { !isNoiseLine(it) }
 }

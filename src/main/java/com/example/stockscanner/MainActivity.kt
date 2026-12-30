@@ -66,6 +66,7 @@ class MainActivity : ComponentActivity() {
 
                 var selectedBroker by remember { mutableStateOf("REVOLUT") }
                 var positions by remember { mutableStateOf<List<ScannedPosition>>(emptyList()) }
+                var previousPositionsSnapshot by remember { mutableStateOf<List<ScannedPosition>?>(null) }
                 var scanEvents by remember { mutableStateOf<List<ScanEvent>>(emptyList()) }
                 var lastBatchEvents by remember { mutableStateOf<List<ScanEvent>>(emptyList()) }
                 var lastRawLines by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -95,6 +96,69 @@ class MainActivity : ComponentActivity() {
                     reviewMsg = res.rawMessage +
                         if (res.unmatchedSymbols.isNotEmpty()) " Brak w bazie: ${res.unmatchedSymbols.joinToString()}" else ""
                     reviewIsErr = res.savedCount == 0 && (res.errorMessages.isNotEmpty() || res.unmatchedSymbols.isNotEmpty())
+                }
+
+                fun deletePositionById(id: String) {
+                    val removed = positions.firstOrNull { it.id == id }
+                    positions = positions.filterNot { it.id == id }
+                    lastBatchEvents = lastBatchEvents.filterNot { it.positionId == id }
+                    if (removed != null) {
+                        appendEvents(
+                            listOf(
+                                ScanEvent(
+                                    kind = ScanEventKind.WARNING,
+                                    title = "Usunięto ${removed.symbol}",
+                                    detail = "Broker: ${removed.broker}",
+                                )
+                            )
+                        )
+                    }
+                }
+
+                fun undoLastBatch() {
+                    val prev = previousPositionsSnapshot ?: return
+                    val diff = (positions.size - prev.size)
+                    positions = prev
+                    previousPositionsSnapshot = null
+                    lastBatchEvents = listOf(
+                        ScanEvent(
+                            kind = ScanEventKind.WARNING,
+                            title = "Cofnięto ostatni skan",
+                            detail = if (diff > 0) "Usunięto $diff pozycji" else "Przywrócono poprzedni stan listy",
+                        )
+                    )
+                    appendEvents(lastBatchEvents)
+                }
+
+                fun clearAllScanned() {
+                    previousPositionsSnapshot = null
+                    positions = emptyList()
+                    scanEvents = emptyList()
+                    lastBatchEvents = emptyList()
+                    reviewMsg = null
+                }
+
+                fun sendPositionsNow(openReviewAfter: Boolean) {
+                    if (authState?.authenticated != true) {
+                        tab = 0
+                        return
+                    }
+                    if (authState?.activeProfile?.eduAck == false) {
+                        tab = 2
+                        return
+                    }
+                    if (openReviewAfter) tab = 2
+                    scope.launch {
+                        isBusy = true
+                        apiClient.savePositionsBatch(positions, selectedBroker)
+                            .onSuccess { res -> handleBatchResult(res) }
+                            .onFailure {
+                                reviewMsg = it.message ?: "Błąd zapisu"
+                                reviewIsErr = true
+                                appendEvents(listOf(ScanEvent(kind = ScanEventKind.ERROR, title = "Błąd zapisu", detail = it.message ?: "")))
+                            }
+                        isBusy = false
+                    }
                 }
 
                 fun refreshServer(targetUrl: String) {
@@ -202,6 +266,9 @@ class MainActivity : ComponentActivity() {
                             1 -> CameraScannerScreen(
                                 selectedBroker = selectedBroker,
                                 scannedCount = positions.size,
+                                canUndoLastBatch = previousPositionsSnapshot != null,
+                                isAuthenticated = authState?.authenticated == true,
+                                isBusy = isBusy,
                                 lastBatchEvents = lastBatchEvents,
                                 onBrokerSelected = { selectedBroker = it },
                                 onCaptureLines = { lines, broker ->
@@ -217,6 +284,7 @@ class MainActivity : ComponentActivity() {
                                             detail = if (sample.isNotBlank()) "OCR widział: $sample" else "Brak tekstu",
                                         )
                                     } else {
+                                        previousPositionsSnapshot = positions
                                         val prevByKey = positions.associateBy { it.dedupKey }
                                         val prevBySymbol = positions.associateBy { it.symbol.trim().uppercase() }
                                         found.forEach { item ->
@@ -230,6 +298,7 @@ class MainActivity : ComponentActivity() {
                                                         kind = ScanEventKind.ADDED,
                                                         title = "+ ${item.symbol}",
                                                         detail = "$sharesTxt szt.$priceTxt [$broker]",
+                                                        positionId = item.id,
                                                     )
                                                 }
                                                 prevKey == null && prevSym != null -> {
@@ -237,6 +306,7 @@ class MainActivity : ComponentActivity() {
                                                         kind = ScanEventKind.WARNING,
                                                         title = "⚠ Duplikat ${item.symbol}",
                                                         detail = "Już na liście pod ${prevSym.broker} (dodano też [$broker])",
+                                                        positionId = item.id,
                                                     )
                                                 }
                                                 prevKey != null && item.avgCost > 0.0 && prevKey.avgCost <= 0.0 -> {
@@ -261,6 +331,10 @@ class MainActivity : ComponentActivity() {
                                     lastBatchEvents = batchEvents
                                     appendEvents(batchEvents)
                                 },
+                                onDeletePosition = { id -> deletePositionById(id) },
+                                onUndoLastBatch = { undoLastBatch() },
+                                onClearAll = { clearAllScanned() },
+                                onQuickSend = { sendPositionsNow(openReviewAfter = true) },
                                 onOpenReview = { tab = 2 },
                             )
 
@@ -277,21 +351,7 @@ class MainActivity : ComponentActivity() {
                                 onUpdate = { updated ->
                                     positions = positions.map { if (it.id == updated.id) updated else it }
                                 },
-                                onDelete = { id ->
-                                    val removed = positions.firstOrNull { it.id == id }
-                                    positions = positions.filterNot { it.id == id }
-                                    if (removed != null) {
-                                        appendEvents(
-                                            listOf(
-                                                ScanEvent(
-                                                    kind = ScanEventKind.WARNING,
-                                                    title = "Usunięto ${removed.symbol}",
-                                                    detail = "Broker: ${removed.broker}",
-                                                )
-                                            )
-                                        )
-                                    }
-                                },
+                                onDelete = { id -> deletePositionById(id) },
                                 onAddManual = {
                                     positions = positions + ScannedPosition(
                                         symbol = "AAPL",
@@ -326,12 +386,9 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
                                 },
-                                onClearAll = {
-                                    positions = emptyList()
-                                    scanEvents = emptyList()
-                                    lastBatchEvents = emptyList()
-                                    reviewMsg = null
-                                },
+                                canUndoLastBatch = previousPositionsSnapshot != null,
+                                onUndoLastBatch = { undoLastBatch() },
+                                onClearAll = { clearAllScanned() },
                                 onGoToHub = { tab = 0 },
                                 onAcceptEduAndSave = {
                                     scope.launch {
@@ -353,19 +410,7 @@ class MainActivity : ComponentActivity() {
                                         isBusy = false
                                     }
                                 },
-                                onSaveBatch = {
-                                    scope.launch {
-                                        isBusy = true
-                                        apiClient.savePositionsBatch(positions, selectedBroker)
-                                            .onSuccess { res -> handleBatchResult(res) }
-                                            .onFailure {
-                                                reviewMsg = it.message ?: "Błąd zapisu"
-                                                reviewIsErr = true
-                                                appendEvents(listOf(ScanEvent(kind = ScanEventKind.ERROR, title = "Błąd zapisu", detail = it.message ?: "")))
-                                            }
-                                        isBusy = false
-                                    }
-                                },
+                                onSaveBatch = { sendPositionsNow(openReviewAfter = false) },
                             )
                         }
                     }

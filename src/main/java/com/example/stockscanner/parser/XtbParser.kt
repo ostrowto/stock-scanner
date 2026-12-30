@@ -25,11 +25,19 @@ class XtbParser : BrokerParser {
         RegexOption.IGNORE_CASE,
     )
     private val openPriceRegex = Regex(
-        """(?:open(?:\s*price)?|cena\s*otw\.?|[śs]r\.?\s*cena|avg(?:\s*price)?)\s*[:=]?\s*(\d+(?:[ \u00A0]\d{3})*(?:[.,]\d+)?)""",
+        """(?:open(?:\s*price)?|cena\s*otw(?:arcia)?\.?|[śs]r\.?\s*cena|avg(?:\s*price)?)\s*[:=]?\s*(\d+(?:[ \u00A0]\d{3})*(?:[.,]\d+)?)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val marketValLabelRegex = Regex(
+        """(?:warto[śs][ćc]\s*rynk(?:owa)?|market\s*value)\s*[:=]?\s*(\d+(?:[ \u00A0]\d{3})*(?:[.,]\d+)?)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val netProfitLabelRegex = Regex(
+        """(?:zysk\s*(?:netto|i\s*strata)?|net\s*profit|p&l)\s*[:=]?\s*([+-]?\s*\d+(?:[ \u00A0]\d{3})*(?:[.,]\d+)?)""",
         RegexOption.IGNORE_CASE,
     )
     private val headerLineRegex = Regex(
-        """(?:wol(?:umen)?|vol(?:ume)?|warto[śs][ćc]\s*rynk|market\s*value|zysk\s*netto|net\s*profit)""",
+        """wol(?:umen)?|vol(?:ume)?|warto[śs][ćc]\s*rynk|market\s*value|zysk\s*netto|net\s*profit""",
         RegexOption.IGNORE_CASE,
     )
     private val signedDeltaRegex = Regex(
@@ -202,16 +210,35 @@ class XtbParser : BrokerParser {
                 }
             }
 
-            // 3. Explicit open price (Cena otw. / Open price)
+            // 3. Explicit labeled open price, market value, and net profit (useful when zoomed in on 1 position)
             for (cl in cardLines) {
-                openPriceRegex.find(cl)?.let { m ->
-                    val v = OcrTextUtils.parseNumber(m.groupValues[1]) ?: 0.0
-                    if (v > 0.0) {
-                        explicitOpenPrice = v
-                        currency = OcrTextUtils.detectCurrency(cl, fallback = currency)
+                if (explicitOpenPrice == null) {
+                    openPriceRegex.find(cl)?.let { m ->
+                        val v = OcrTextUtils.parseNumber(m.groupValues[1]) ?: 0.0
+                        if (v > 0.0) {
+                            explicitOpenPrice = v
+                            currency = OcrTextUtils.detectCurrency(cl, fallback = currency)
+                        }
                     }
                 }
-                if (explicitOpenPrice != null) break
+                if (marketValue == null) {
+                    marketValLabelRegex.find(cl)?.let { m ->
+                        val v = OcrTextUtils.parseNumber(m.groupValues[1]) ?: 0.0
+                        if (v > 0.0) {
+                            marketValue = v
+                            currency = OcrTextUtils.detectCurrency(cl, fallback = currency)
+                        }
+                    }
+                }
+                if (netProfit == null) {
+                    netProfitLabelRegex.find(cl)?.let { m ->
+                        val v = OcrTextUtils.parseNumber(m.groupValues[1])
+                        if (v != null) {
+                            netProfit = v
+                            currency = OcrTextUtils.detectCurrency(cl, fallback = currency)
+                        }
+                    }
+                }
             }
 
             // 4. Fallback for signed net profit line when not inside pipe-delimited row
@@ -255,12 +282,14 @@ class XtbParser : BrokerParser {
             // Compute exact per-share avgCost (NEVER store total marketValue as unit price!)
             val finalShares = shares
             if (finalShares != null && finalShares > 0.0) {
+                val mv = marketValue ?: 0.0
+                val np = netProfit
                 val avgCost = when {
                     explicitOpenPrice != null && explicitOpenPrice > 0.0 -> explicitOpenPrice
-                    marketValue != null && marketValue > 0.0 && netProfit != null && (marketValue - netProfit) > 0.0 ->
-                        OcrTextUtils.cleanComputedCost((marketValue - netProfit) / finalShares)
-                    marketValue != null && marketValue > 0.0 ->
-                        OcrTextUtils.cleanComputedCost(marketValue / finalShares)
+                    mv > 0.0 && np != null && (mv - np) > 0.0 ->
+                        OcrTextUtils.cleanComputedCost((mv - np) / finalShares)
+                    mv > 0.0 ->
+                        OcrTextUtils.cleanComputedCost(mv / finalShares)
                     else -> 0.0
                 }
                 results += ScannedPosition(
@@ -269,6 +298,8 @@ class XtbParser : BrokerParser {
                     avgCost = avgCost,
                     currency = currency,
                     broker = brokerCode,
+                    marketValue = mv,
+                    netProfit = np,
                     rawSnippet = snippet,
                     confidence = if (xtbPair != null) 0.92f else 0.78f,
                 )

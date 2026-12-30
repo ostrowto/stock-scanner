@@ -20,5 +20,6 @@ data class ScanEvent(
     val kind: ScanEventKind,
     val title: String,
     val detail: String = "",
+    val positionId: String? = null,
     val timeLabel: String = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date()),
 )
